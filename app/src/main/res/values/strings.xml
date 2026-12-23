@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">den Android</string>
+    <string name="app_name">Den</string>
     <string name="first_release_status">Existing-workspace client scaffold. Connect flow not implemented yet.</string>
 </resources>
