@@ -3,7 +3,7 @@
 Status: authoritative working scope, 2026-12-23. Den pid listing and
 attach-existing/detach-viewer daemon operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. The app scaffold and nineteen pure core tests pass, and repeated GitHub
+coverage. The app scaffold and twenty-three pure core tests pass, and repeated GitHub
 scaffold APK builds pass. Host CLI, the small zmx change, Android runtime spikes,
 host SDK installation, app implementation, and device tests remain pending. zmx and
 SDK work still need explicit approval.
@@ -268,11 +268,12 @@ behavior remains unproven.
 - Rotation, resize, tab switch, close, and process death do not kill remote sessions.
 - Paste, special keys, detach, and visible errors have focused UI tests.
 
-Implementation status: 19 pure core tests pass, covering wire-type list parsing, local
-real-tab identity filtering, and exact query/claim/attach-existing/detach-viewer argv.
-Full build run 51348709851 passed for `c5e5d6b`; its app test task is NO-SOURCE because
-app tests do not exist yet. Reconnect ownership, rotation/resize, UI, and device
-behavior remain unimplemented.
+Implementation status: 23 pure core tests pass, covering wire-type den list and zmx
+name parsing, local real-tab identity filtering, and exact
+query/claim/attach-existing/detach-viewer argv. Full build run 51349836858 passed for
+`f2a541e`; its app test task is NO-SOURCE because app tests do not exist yet. Capability
+negotiation, reconnect ownership, rotation/resize, UI, and device behavior remain
+unimplemented.
 
 ### Two-VM integration tests
 

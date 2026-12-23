@@ -5,7 +5,7 @@ of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
 Current status, 2026-12-23: architecture and acceptance contract are defined. The
-app scaffold and nineteen pure core tests pass, and repeated GitHub scaffold APK builds
+app scaffold and twenty-three pure core tests pass, and repeated GitHub scaffold APK builds
 pass. Den pid listing and attach-existing/detach-viewer operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
 coverage. Host CLI and zmx identity-checked attach, Android runtime spikes, app
@@ -19,9 +19,9 @@ tests, and host/GitHub APK builds.
 
 ## Current scaffold
 
-- `core` is pure Kotlin and contains wire-type list parsing, local real-tab filtering,
-  session identity, workspace grouping, hardened shell quoting, and fail-closed
-  query/claim/attach-existing/detach-viewer command construction.
+- `core` is pure Kotlin and contains wire-type den list and zmx name parsing, local
+  real-tab filtering, session identity, workspace grouping, hardened shell quoting, and
+  fail-closed query/claim/attach-existing/detach-viewer command construction.
 - `app` is a minimal Compose activity. SSH, attach, takeover, and terminal rendering
   are not implemented yet.
 - `.github/workflows/build.yml` runs core tests, app unit tests, lint, and a debug
@@ -34,8 +34,8 @@ gradle --init-script ci/maven-central-mirror.init.gradle \
   :core:test --configure-on-demand --rerun-tasks
 ```
 
-Result: 19 tests, 0 failures. GitHub run 51348709851 passed the full command below for
-commit `c5e5d6b` and uploaded `den-android-debug` (12,686,290 bytes). `:core:test`
+Result: 23 tests, 0 failures. GitHub run 51349836858 passed the full command below for
+commit `f2a541e` and uploaded `den-android-debug` (12,686,887 bytes). `:core:test`
 executed; `:app:testDebugUnitTest` currently reports NO-SOURCE because app tests do not
 exist yet. The full host build has not run because SDK terms agreement is pending:
 
