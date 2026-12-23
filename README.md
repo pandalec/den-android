@@ -4,10 +4,13 @@ Native Android client for existing den workspaces over LAN. The host keeps owner
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
-Current status, 2026-12-23: architecture and acceptance contract are being finalized.
-The app scaffold and eleven pure core tests exist, and the GitHub scaffold APK build
-passes. Den implementation is in progress; zmx approval, host SDK installation, and
-device tests remain pending.
+Current status, 2026-12-23: architecture and acceptance contract are defined. The
+app scaffold and eleven pure core tests pass, and repeated GitHub scaffold APK builds
+pass. Den pid listing and attach-existing/detach-viewer operations are implemented on
+`feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
+coverage. Host CLI and zmx identity-checked attach, Android runtime spikes, app
+implementation, SDK installation, and device tests remain pending. zmx and SDK work
+still need explicit approval.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
@@ -29,13 +32,24 @@ Verified on the host:
 gradle :core:test --configure-on-demand
 ```
 
-Result: 11 tests, 0 failures. GitHub run 51344279521 also passed the full command
-below and uploaded `den-android-debug` (12,555,060 bytes). The host build has not run
-because SDK terms agreement is still pending:
+Result: 11 tests, 0 failures. GitHub run 51346841392 passed the full command below
+and uploaded `den-android-debug` (12,554,992 bytes). Runs 51345439560 and 51345461795
+also passed. The full host build has not run because SDK terms agreement is pending:
 
 ```sh
 gradle :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
+
+## Library spikes
+
+- cbssh: selected host-JVM tests pass in run 51346841435; 112 tests also passed in the
+  earlier local spike. This is not Android runtime proof.
+- termlib: run 51346841435 built the host JNI library and executed
+  `:lib:testDebugUnitTest` filtered to `PipelineThreadingTest` successfully using the
+  Google Maven Central mirror. Emulator ABI/JNI, resize, keys, paste, and scrollback
+  remain unverified.
+- `ci/maven-central-mirror.init.gradle` avoids the Maven Central HTTP 429 seen in run
+  51345461677.
 
 ## Historical plans
 

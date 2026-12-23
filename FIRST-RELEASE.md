@@ -1,10 +1,12 @@
 # First native Android release
 
-Status: authoritative working scope, 2026-12-23. The recommended host contract is
-defined below, but the small zmx change still needs explicit approval. The app
-scaffold and eleven pure core tests exist, and the GitHub scaffold APK build passes.
-Den implementation is in progress; host SDK installation and device tests remain
-pending.
+Status: authoritative working scope, 2026-12-23. Den pid listing and
+attach-existing/detach-viewer daemon operations are implemented on
+`feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
+coverage. The app scaffold and eleven pure core tests pass, and repeated GitHub
+scaffold APK builds pass. Host CLI, the small zmx change, Android runtime spikes,
+host SDK installation, app implementation, and device tests remain pending. zmx and
+SDK work still need explicit approval.
 
 ## 1. Observable outcome
 
@@ -41,10 +43,10 @@ input, and terminal rendering.
 
 ## 3. Existing behavior to reuse
 
-- `den list -j` currently exposes `name`, `kind`, `display_name`, `workspace`,
-  `created`, `attached`, `viewed_from`, and `screen_alive` in
-  `../den/crates/protocol/src/lib.rs`. The host change below adds the `pid` already
-  printed by `zmx list`.
+- `den list -j` exposes `name`, `kind`, `display_name`, `workspace`, `created`,
+  `attached`, `viewed_from`, and `screen_alive` in
+  `../den/crates/protocol/src/lib.rs`. The den feature branch adds the optional `pid`
+  already printed by `zmx list`; synthetic workspace rows have no pid.
 - Den can synthesize workspace rows. Candidate attach names must also occur in
   `zmx list --short`; synthesized rows are not attach candidates.
 - Each real tab is a separate zmx session named `<workspace>:<tab>`; see
@@ -92,8 +94,8 @@ existing `AttachSession` caller and its create-on-demand behavior unchanged.
 
 `AttachExisting` must:
 
-- Refresh a stale listing and validate the exact real session name, `created`, and
-  `pid` before registering a viewer or changing claim/route state.
+- Query a fresh session list directly and validate the exact real session name,
+  `created`, and `pid` before registering a viewer or changing claim/route state.
 - Return the existing `no-session` error for a missing name or identity mismatch.
 - Return the existing-session attach reply only; never take the pending, SSH,
   new-workspace, or new-tab creation paths.
@@ -105,6 +107,11 @@ existing `AttachSession` caller and its create-on-demand behavior unchanged.
 `session` and the exact nonce route. It must not kill the zmx session or remove a
 new attach that uses a fresh route. This gives explicit detach and failed-attach
 compensation an immediate cleanup path instead of waiting for the 10 second sweep.
+
+Implementation status: `26d96a5` and `2a64f1b` on `feat/android-attach-existing` add
+optional pid listing, both daemon operations, capability advertisement, wire fixtures,
+and tests. Den-c passed 50 protocol, 4 capability, 77 remote-driven, 8 socket, 9 basic,
+and 28 tab tests for the ops patch. The host CLI entry points below remain pending.
 
 Add host CLI `attach-existing <session> <created> <pid>` and
 `detach-viewer <session> <route>` entry points. Attach carries the existing
@@ -184,16 +191,20 @@ Manual non-den clients cannot be forced into the app's input policy.
 
 ### 4.4 Routed restore guard
 
-A routed `Request::Restore` currently falls through `RouteFail::Local` and dispatches
-with `Ownership::Deferred`; `restore_workspace` has no `remote_owned` guard. It can
-therefore draw windows or tabs on the host while a live Android viewer owns the
+Without a guard, a routed `Request::Restore` can fall through `RouteFail::Local` and
+dispatch with `Ownership::Deferred`; `restore_workspace` has no `remote_owned` guard.
+It can therefore draw windows or tabs on the host while a live Android viewer owns the
 workspace.
 
 When `is_viewed(from)` is true, routed restore must return a visible
-`unsupported`/`no-screen` error with no side effects. Preserve existing behavior
+`unreachable-host`/`no-screen` error with no side effects. Preserve existing behavior
 when no live viewer exists. Add root and member regression tests for live viewers,
 dead routes, and the existing failover after viewer sweeping. Most other dead-route
 failures already refuse local drawing while `is_viewed` is true.
+
+Implementation status: the narrow `is_viewed(from)` guard, member dead-route
+regression, and unviewed control pass focused den-c suites: 78 remote-driven, 10
+restore, and 7 headless tests. Root-viewer and post-sweep acceptance cases remain.
 
 ## 5. Android transport and rendering spikes
 
@@ -222,6 +233,10 @@ the app around it:
   line scrollback limit is fixed in the current API.
 - Fallbacks are Termux reusable terminal libraries or a ConnectBot fork. Do not
   write a new SSH stack or VT parser.
+
+Spike status: run 51346841435 passes the selected cbssh host-JVM tests and termlib's
+filtered `PipelineThreadingTest` after building the host JNI library. Android runtime
+behavior remains unproven.
 
 ## 6. Acceptance and evidence matrix
 
