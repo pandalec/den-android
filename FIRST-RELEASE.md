@@ -3,10 +3,10 @@
 Status: authoritative working scope, 2026-12-23. Den pid listing and
 attach-existing/detach-viewer daemon operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. The app scaffold and 47 pure core tests pass, and repeated GitHub scaffold
+coverage. The app scaffold and 52 pure core tests pass, and repeated GitHub scaffold
 APK builds pass. Host CLI is implemented with the accepted den-only race; no zmx
 changes are planned. The headless den-d VM runs host builds and verifies the APK label
-`Den`. Android runtime spikes, app transport/controller/UI, and device tests remain
+`Den`. Android runtime spikes, the app SSH transport and UI, and device tests remain
 pending. SDK provisioning is approved inside den-d; emulator system images and
 acceptance still need an explicit memory target.
 
@@ -124,7 +124,7 @@ The internal host CLI `attach-existing <session> <created> <pid>` and
 The Kotlin core now enumerates root-only and tab-only workspaces and requires a
 validated `ViewerRoute` for attach and detach commands. Attach commands set the exact
 `DEN_ROUTE` and `DEN_CLIENT` environment through `env`; detach uses the same route
-value. Den-d evidence `run.fVF3cj` records 47 passing core tests, lint, APK assembly,
+value. Den-d evidence `run.oQbvhl` records 52 passing core tests, lint, APK assembly,
 and `aapt2` verification of package `de.pandale.den.android` and label `Den`.
 
 ### 4.2 Accepted den-only handoff race
@@ -213,11 +213,17 @@ and selects a render tab locally. Failed claim or attach closes attempted legs, 
 exact attempted session+route pairs in reverse order, runs `den focus` for ClaimBack,
 and closes the transport while preserving the original error. Explicit detach closes
 legs and exact viewers in reverse order, closes the transport, and is idempotent.
+Reconnect requires a distinct transport and fresh route, validates the complete fresh
+snapshot before mutation, and preserves selection. Snapshot or stale-identity failure
+closes only the new transport and leaves the current attachment untouched. Reconnect
+attempts new attach legs before claiming and retries once after `ClaimedByOtherException`.
+`AttachLeg` exposes output, input, resize, and close for the terminal UI.
 
-Six fake-transport tests in den-d evidence `run.fVF3cj` prove listing, shared-route
+Eleven fake-transport tests in den-d evidence `run.oQbvhl` prove listing, shared-route
 takeover, app-local selection, attach and claim compensation, reverse idempotent
-detach, and missing-capability refusal. The real SSH adapter and reconnect flow remain
-unimplemented.
+detach, missing-capability refusal, reconnect success and selection preservation,
+selective claim retry, stale-identity and snapshot-failure cleanup, and fresh
+route/transport refusal. The real SSH adapter remains unimplemented.
 
 ## 5. Android transport and rendering spikes
 
@@ -292,12 +298,12 @@ runtime behavior and the reverse UNIX route bridge remain unproven.
 - Rotation, resize, tab switch, close, and process death do not kill remote sessions.
 - Paste, special keys, detach, and visible errors have focused UI tests.
 
-Implementation status: 34 pure core tests pass, covering wire-type den list and zmx
-name parsing, capability negotiation, attach planning, reconnect identity comparison,
-local real-tab identity filtering, and exact query/claim/attach-existing/detach-viewer
-argv. Full build run 51351549050 passed for `511500d`; its app test task is NO-SOURCE
-because app tests do not exist yet. Transport and reconnect ownership, rotation/resize,
-UI, and device behavior remain unimplemented.
+Implementation status: 52 pure core tests pass in den-d evidence `run.oQbvhl`, covering
+wire-type den list and zmx name parsing, capability negotiation, attach planning,
+reconnect identity comparison, local real-tab identity filtering, exact
+query/claim/attach-existing/detach-viewer argv, and 11 controller tests. The app test
+task is NO-SOURCE because app tests do not exist yet. The real transport,
+rotation/resize UI, and device behavior remain unimplemented.
 
 ### Two-VM integration tests
 
@@ -341,5 +347,6 @@ One VM runs the Android emulator and APK; the other runs the den integration pee
   and the two-VM integration run still need an explicit memory target.
 - Android cbssh runtime, reverse UNIX route bridge, and termlib rendering results;
   host-JVM remote TCP payload proof is complete.
-- Claim/attach compensation and remaining root/post-sweep routed-restore proof.
+- Remaining root/post-sweep routed-restore proof; claim/attach compensation has
+  fake-transport coverage but still needs real SSH integration.
 - App-visible documentation of the accepted den-only handoff race.

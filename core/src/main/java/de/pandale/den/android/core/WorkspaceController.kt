@@ -1,6 +1,8 @@
 package de.pandale.den.android.core
 
+import java.io.IOException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
@@ -19,8 +21,13 @@ data class CommandResult(
     }
 }
 
+class ClaimedByOtherException(message: String) : IOException(message)
+
 interface AttachLeg {
     val identity: SessionIdentity
+    val output: ReceiveChannel<ByteArray>
+    suspend fun writeInput(data: ByteArray)
+    suspend fun resize(widthChars: Int, heightRows: Int, widthPixels: Int, heightPixels: Int): Boolean
     suspend fun close()
 }
 
@@ -34,11 +41,14 @@ data class ControllerState(
     val plan: WorkspaceAttach,
     val selected: RenderTab,
     val route: ViewerRoute,
-    val attachedCount: Int,
-)
+    val legs: List<AttachLeg>,
+) {
+    val attachedCount: Int
+        get() = legs.size
+}
 
 class WorkspaceController(
-    private val transport: WorkspaceTransport,
+    private var transport: WorkspaceTransport,
 ) {
     private val mutex = Mutex()
     private var currentPlan: WorkspaceAttach? = null
@@ -75,6 +85,59 @@ class WorkspaceController(
         }
     }
 
+    suspend fun reconnect(
+        workspace: String,
+        route: ViewerRoute,
+        newTransport: WorkspaceTransport,
+    ): ControllerState = withLock {
+        val previous = currentPlan ?: throw IllegalStateException("no workspace attached")
+        val previousRoute = checkNotNull(currentRoute)
+        val previousSelection = currentSelection?.identity?.name
+        check(workspace == previous.workspace) { "workspace does not match the attached plan" }
+        check(route.path != previousRoute.path) { "reconnect requires a fresh route" }
+        check(newTransport !== transport) { "reconnect requires a new transport" }
+        val fresh = try {
+            val snapshot = readSnapshot(newTransport)
+            AttachPlan.validateReconnect(previous, snapshot.rows, snapshot.zmxNames)
+        } catch (error: Throwable) {
+            try {
+                newTransport.close()
+            } catch (closeError: Throwable) {
+                suppress(error, closeError)
+            }
+            throw error
+        }
+        val oldLegs = legs
+        val oldTransport = transport
+        transport = newTransport
+        withContext(NonCancellable) { closeLegacy(oldLegs, oldTransport) }
+        reset()
+        currentRoute = route
+        try {
+            var claimed = false
+            for (identity in fresh.legs) {
+                attempted += identity
+                while (true) {
+                    try {
+                        val leg = transport.attach(DenCommand.attachExisting(identity, route), identity)
+                        legs += leg
+                        break
+                    } catch (error: ClaimedByOtherException) {
+                        if (claimed) throw error
+                        transport.exec(DenCommand.claim(workspace)).requireSuccess()
+                        claimed = true
+                    }
+                }
+            }
+            currentPlan = fresh
+            currentSelection = fresh.selected(previousSelection)
+            stateLocked()
+        } catch (error: Throwable) {
+            withContext(NonCancellable) { compensate(workspace, route, error) }
+            throw error
+        }
+    }
+
     suspend fun select(session: String): RenderTab = withLock {
         val plan = currentPlan ?: throw IllegalStateException("no workspace attached")
         val next = plan.selected(session)
@@ -91,7 +154,7 @@ class WorkspaceController(
                 plan = plan,
                 selected = checkNotNull(currentSelection),
                 route = checkNotNull(currentRoute),
-                attachedCount = legs.size,
+                legs = legs.toList(),
             )
         }
     }
@@ -128,6 +191,19 @@ class WorkspaceController(
         failure?.let { throw it }
     }
 
+    private suspend fun closeLegacy(legs: List<AttachLeg>, transport: WorkspaceTransport) {
+        for (leg in legs.asReversed()) {
+            try {
+                leg.close()
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            transport.close()
+        } catch (_: Throwable) {
+        }
+    }
+
     private suspend fun compensate(workspace: String, route: ViewerRoute, cause: Throwable) {
         for (leg in legs.asReversed()) {
             try {
@@ -156,11 +232,11 @@ class WorkspaceController(
         reset()
     }
 
-    private suspend fun readSnapshot(): Snapshot {
-        val ping = DenPingJson.parse(transport.exec(DenCommand.ping()).requireSuccess().stdout)
+    private suspend fun readSnapshot(source: WorkspaceTransport = transport): Snapshot {
+        val ping = DenPingJson.parse(source.exec(DenCommand.ping()).requireSuccess().stdout)
         check(ping.supportsAttachExisting()) { "host lacks attach-existing capability" }
-        val rows = DenListJson.parse(transport.exec(DenCommand.list()).requireSuccess().stdout)
-        val zmxNames = ZmxList.parseNames(transport.exec(DenCommand.zmxList()).requireSuccess().stdout)
+        val rows = DenListJson.parse(source.exec(DenCommand.list()).requireSuccess().stdout)
+        val zmxNames = ZmxList.parseNames(source.exec(DenCommand.zmxList()).requireSuccess().stdout)
         return Snapshot(rows, zmxNames)
     }
 
@@ -169,7 +245,7 @@ class WorkspaceController(
             plan = checkNotNull(currentPlan),
             selected = checkNotNull(currentSelection),
             route = checkNotNull(currentRoute),
-            attachedCount = legs.size,
+            legs = legs.toList(),
         )
     }
 

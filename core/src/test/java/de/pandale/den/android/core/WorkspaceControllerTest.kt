@@ -1,6 +1,7 @@
 package de.pandale.den.android.core
 
 import java.io.IOException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +16,7 @@ private val ALPHA = SessionIdentity("workspace-one:alpha", 41, 1200)
 private val EDITOR = SessionIdentity("workspace-one:editor", 42, 1234)
 private val TAB_TWO = SessionIdentity("workspace-two:editor", 43, 1300)
 private val ROUTE = ViewerRoute("/run/user/1000/den/android-one.sock", "android-1")
+private val ROUTE_TWO = ViewerRoute("/run/user/1000/den/android-two.sock", "android-1")
 private const val PING =
     """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":16}"""
 private const val PING_WITHOUT_CAPABILITY =
@@ -35,7 +37,20 @@ private class FakeLeg(
     override val identity: SessionIdentity,
     private val events: MutableList<String>,
 ) : AttachLeg {
+    override val output = Channel<ByteArray>(Channel.UNLIMITED)
+    val inputs = mutableListOf<ByteArray>()
     var closed = false
+
+    override suspend fun writeInput(data: ByteArray) {
+        inputs += data
+    }
+
+    override suspend fun resize(
+        widthChars: Int,
+        heightRows: Int,
+        widthPixels: Int,
+        heightPixels: Int,
+    ): Boolean = true
 
     override suspend fun close() {
         closed = true
@@ -53,6 +68,7 @@ private class FakeTransport(
     val attachCommands = mutableListOf<String>()
     val attachIdentities = mutableListOf<SessionIdentity>()
     val legs = mutableListOf<FakeLeg>()
+    val attachFailures = mutableMapOf<String, MutableList<Throwable>>()
     var failAttach: String? = null
     var failExec: String? = null
     var closeCount = 0
@@ -75,6 +91,8 @@ private class FakeTransport(
         attachCommands += command
         attachIdentities += identity
         if (identity.name == failAttach) throw IOException("attach failure")
+        val failures = attachFailures[identity.name]
+        if (!failures.isNullOrEmpty()) throw failures.removeAt(0)
         return FakeLeg(identity, events).also { legs += it }
     }
 
@@ -118,6 +136,10 @@ class WorkspaceControllerTest {
         val selected = controller.select(EDITOR.name)
         assertEquals(EDITOR.name, selected.identity.name)
         assertEquals(selected, controller.state()?.selected)
+        assertEquals(
+            EDITOR.name,
+            controller.state()?.legs?.single { it.identity.name == EDITOR.name }?.identity?.name,
+        )
         assertEquals(eventCount, transport.events.size)
     }
 
@@ -198,6 +220,125 @@ class WorkspaceControllerTest {
         controller.detach()
         assertEquals(eventCount, transport.events.size)
         assertEquals(1, transport.closeCount)
+    }
+
+    @Test
+    fun reconnectUsesFreshTransportAndPreservesSelection() = runBlocking {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        controller.takeover(WORKSPACE, ROUTE)
+        controller.select(EDITOR.name)
+        val fresh = FakeTransport()
+
+        val state = controller.reconnect(WORKSPACE, ROUTE_TWO, fresh)
+
+        assertEquals(ROUTE_TWO, state.route)
+        assertEquals(EDITOR.name, state.selected.identity.name)
+        assertEquals(3, state.attachedCount)
+        assertEquals(
+            listOf(DenCommand.ping(), DenCommand.list(), DenCommand.zmxList()),
+            fresh.execCommands,
+        )
+        assertEquals(listOf(ROOT, ALPHA, EDITOR), fresh.attachIdentities)
+        assertEquals(1, old.closeCount)
+        assertTrue(old.legs.all { it.closed })
+        assertEquals(0, fresh.closeCount)
+    }
+
+    @Test
+    fun reconnectClaimsOnlyAfterClaimedByOther() = runBlocking {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        controller.takeover(WORKSPACE, ROUTE)
+        val fresh = FakeTransport()
+        fresh.attachFailures[ALPHA.name] = mutableListOf(ClaimedByOtherException("claimed"))
+
+        val state = controller.reconnect(WORKSPACE, ROUTE_TWO, fresh)
+
+        assertEquals(3, state.attachedCount)
+        assertEquals(1, fresh.execCommands.count { it == DenCommand.claim(WORKSPACE) })
+        val claimIndex = fresh.events.indexOf("exec:${DenCommand.claim(WORKSPACE)}")
+        assertEquals(
+            listOf(
+                "attach:${ROOT.name}",
+                "attach:${ALPHA.name}",
+                "exec:${DenCommand.claim(WORKSPACE)}",
+                "attach:${ALPHA.name}",
+                "attach:${EDITOR.name}",
+            ),
+            fresh.events.subList(claimIndex - 2, claimIndex + 3),
+        )
+        assertEquals(0, fresh.closeCount)
+    }
+
+    @Test
+    fun reconnectRejectsStaleIdentityBeforeMutation() {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        val fresh = FakeTransport(rowsText = ROWS.replace("\"pid\":1234", "\"pid\":9999"))
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { controller.reconnect(WORKSPACE, ROUTE_TWO, fresh) }
+        }
+
+        assertTrue(error.message.orEmpty().contains("identity changed"))
+        runBlocking {
+            assertEquals(ROUTE, controller.state()?.route)
+            assertEquals(0, old.closeCount)
+            assertEquals(1, fresh.closeCount)
+            assertTrue(fresh.attachCommands.isEmpty())
+            assertEquals(
+                listOf(DenCommand.ping(), DenCommand.list(), DenCommand.zmxList()),
+                fresh.execCommands,
+            )
+        }
+    }
+
+    @Test
+    fun reconnectSnapshotFailureClosesOnlyFreshTransport() {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        val fresh = FakeTransport()
+        fresh.failExec = DenCommand.list()
+
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { controller.reconnect(WORKSPACE, ROUTE_TWO, fresh) }
+        }
+
+        assertEquals("exec failure", error.message)
+        runBlocking {
+            assertEquals(ROUTE, controller.state()?.route)
+            assertEquals(3, controller.state()?.attachedCount)
+            assertEquals(0, old.closeCount)
+            assertEquals(1, fresh.closeCount)
+            assertTrue(fresh.attachCommands.isEmpty())
+            assertTrue(old.legs.all { !it.closed })
+        }
+    }
+
+    @Test
+    fun reconnectRequiresFreshRouteAndTransport() {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        val fresh = FakeTransport()
+
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { controller.reconnect(WORKSPACE, ROUTE, fresh) }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { controller.reconnect(WORKSPACE, ROUTE_TWO, old) }
+        }
+
+        runBlocking {
+            assertEquals(ROUTE, controller.state()?.route)
+            assertEquals(0, old.closeCount)
+            assertEquals(0, fresh.closeCount)
+            assertTrue(fresh.execCommands.isEmpty())
+            assertTrue(old.legs.all { !it.closed })
+        }
     }
 
     @Test

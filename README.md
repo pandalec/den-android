@@ -5,12 +5,12 @@ of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
 Current status, 2026-12-23: architecture and acceptance contract are defined. The
-app scaffold and 47 pure core tests pass, and repeated GitHub scaffold APK builds
+app scaffold and 52 pure core tests pass, and repeated GitHub scaffold APK builds
 pass. Den pid listing and attach-existing/detach-viewer operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
 coverage. Host CLI is implemented with the accepted den-only race; no zmx
 changes are planned. The headless den-d VM runs host builds and verifies the APK
-label `Den`. Android runtime spikes, app transport/controller/UI, and emulator/device
+label `Den`. Android runtime spikes, the app SSH transport and UI, and emulator/device
 tests remain pending. SDK provisioning is approved inside den-d; emulator system
 images and acceptance still need an explicit memory target.
 
@@ -27,28 +27,32 @@ tests, and host/GitHub APK builds.
   hardened shell quoting, and fail-closed query/claim/focus/attach-existing/detach-viewer
   command construction with exact `DEN_ROUTE` and `DEN_CLIENT` context.
 - `core` also provides a suspend `WorkspaceController` with capability-checked listing,
-  root-first takeover over one shared route, app-local selection, exact failure
-  compensation, and idempotent detach. Fake-transport tests prove command and cleanup
-  order; the real SSH adapter is still pending.
+  root-first takeover over one shared route, app-local selection, validated reconnect
+  over a fresh transport and route, selective claim retry, terminal-leg input/output
+  and resize access, exact failure compensation, and idempotent detach. Fake-transport
+  tests prove command and cleanup order; the real SSH adapter is still pending.
 - `app` is a minimal Compose activity. SSH, attach, takeover, and terminal rendering
   are not implemented yet.
 - `.github/workflows/build.yml` runs core tests, app unit tests, lint, and a debug
   APK build using the GitHub-hosted Android SDK.
 
-Verified inside den-d, not on the workstation, in evidence `run.fVF3cj`:
+Verified inside den-d, not on the workstation, in evidence `run.oQbvhl` using separate
+test, lint, and assemble invocations:
 
 ```sh
 gradle --init-script ci/maven-central-mirror.init.gradle \
-  :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+  :core:test :app:testDebugUnitTest
+gradle --init-script ci/maven-central-mirror.init.gradle :app:lintDebug
+gradle --init-script ci/maven-central-mirror.init.gradle :app:assembleDebug
 ```
 
-Result: 47 tests, 0 failures, 0 errors, 0 skipped; lint and `assembleDebug` passed.
-The APK is 13,197,722 bytes with SHA-256
-`3079ad634f5c42a6357721efc237c7c793aa5d2b44dca48c092f0ad1fdb36fb4`.
+Result: 52 tests, 0 failures, 0 errors, 0 skipped; lint and `assembleDebug` passed.
+The APK is 13,236,102 bytes with SHA-256
+`911133452cc6e44459b7c83b08cb7c3a3ba1486d6fb7589930c9575dc4e1559c`.
 `aapt2 dump badging` verifies package `de.pandale.den.android` and
 `application-label:'Den'`. `:app:testDebugUnitTest` reports NO-SOURCE because app tests
-do not exist yet. GitHub run 51362557559 also passed the full build for the previous
-clean commit `1279f4b`.
+do not exist yet. GitHub run 51364984996 also passed the full build for the previous
+clean commit `04a5ece`.
 
 ## Library spikes
 
