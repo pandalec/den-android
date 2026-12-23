@@ -8,9 +8,10 @@ Current status, 2026-12-23: architecture and acceptance contract are defined. Th
 app scaffold and thirty-four pure core tests pass, and repeated GitHub scaffold APK builds
 pass. Den pid listing and attach-existing/detach-viewer operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. Host CLI and zmx identity-checked attach, Android runtime spikes, app
-implementation, SDK installation, and device tests remain pending. zmx and SDK work
-still need explicit approval.
+coverage. Host CLI is implemented with the accepted den-only race; no zmx
+changes are planned. Android runtime spikes, app implementation, and device tests
+remain pending. SDK download is approved inside a new sustainable test VM requested
+for the right niri desktop.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
@@ -38,7 +39,7 @@ gradle --init-script ci/maven-central-mirror.init.gradle \
 Result: 34 tests, 0 failures. GitHub run 51351549050 passed the full command below for
 commit `511500d` and uploaded `den-android-debug` (12,691,476 bytes). `:core:test`
 executed; `:app:testDebugUnitTest` currently reports NO-SOURCE because app tests do not
-exist yet. The full host build has not run because SDK terms agreement is pending:
+exist yet. A local full build will run inside the new test VM, not on the workstation:
 
 ```sh
 gradle --init-script ci/maven-central-mirror.init.gradle \

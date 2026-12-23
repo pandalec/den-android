@@ -4,9 +4,10 @@ Status: authoritative working scope, 2026-12-23. Den pid listing and
 attach-existing/detach-viewer daemon operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
 coverage. The app scaffold and thirty-four pure core tests pass, and repeated GitHub
-scaffold APK builds pass. Host CLI, the small zmx change, Android runtime spikes,
-host SDK installation, app implementation, and device tests remain pending. zmx and
-SDK work still need explicit approval.
+scaffold APK builds pass. Host CLI is implemented with the accepted den-only
+race; no zmx changes are planned. Android runtime spikes, app implementation, and
+device tests remain pending. SDK download is approved inside a new sustainable test
+VM requested for the right niri desktop.
 
 ## 1. Observable outcome
 
@@ -109,48 +110,31 @@ existing `AttachSession` caller and its create-on-demand behavior unchanged.
 new attach that uses a fresh route. This gives explicit detach and failed-attach
 compensation an immediate cleanup path instead of waiting for the 10 second sweep.
 
-Implementation status: `26d96a5` and `2a64f1b` on `feat/android-attach-existing` add
-optional pid listing, both daemon operations, capability advertisement, wire fixtures,
-and tests. Den-c passed 50 protocol, 4 capability, 77 remote-driven, 8 socket, 9 basic,
-and 28 tab tests for the ops patch. The host CLI entry points below remain pending.
+Implementation status: `26d96a5`, `2a64f1b`, `f041c6b`, and `2adb6bb` on
+`feat/android-attach-existing` add optional pid listing, both daemon operations,
+capability advertisement, the Restore guard, wire fixtures, and host CLI entry points.
+Den-c passed 826 workspace tests with 0 failures and 3 ignored. The internal CLI
+commands are hidden from root help and have direct subcommand help.
 
-Add host CLI `attach-existing <session> <created> <pid>` and
-`detach-viewer <session> <route>` entry points. Attach carries the existing
-`DEN_ROUTE` and `DEN_CLIENT` context. Neither command exposes general remote exec.
+The internal host CLI `attach-existing <session> <created> <pid>` and
+`detach-viewer <session> <route>` entry points carry the existing `DEN_ROUTE` and
+`DEN_CLIENT` context. Neither command exposes general remote exec.
 
-### 4.2 zmx: close the final handoff race
+### 4.2 Accepted den-only handoff race
 
-A den-only check is not sufficient. The host CLI currently execs plain
-`zmx attach`, and `zmx attach` creates a missing session
-(`../zmx/src/client.zig` and `../zmx/src/loop.zig`). If the session disappears after
-the den reply, a den-only guard can therefore still recreate it.
+Decision 2026-12-23: the user accepted den-only identity validation. No zmx changes
+are made for this release. The host CLI execs plain `zmx attach <session>` after the
+`AttachExisting` reply, preserving the argv required by den's procfs liveness,
+ClaimBack SIGHUP, and restart recovery checks.
 
-The recommended small zmx addition is a flag form of the existing attach command:
+`zmx attach` creates a missing session. If the validated session disappears after
+the den reply and before or during the zmx handoff, a replacement can therefore be
+created and attached. The `created` and `pid` check rejects stale list identities but
+cannot close this handoff race. The first release must document the limitation in the
+app and release notes and must not claim full identity protection.
 
-```text
-zmx attach --existing --created <created> --pid <pid> <session>
-```
-
-It must:
-
-- Connect to the existing Unix socket without calling the create/ensure path.
-- Reuse `probeSession` or equivalent on that same connected socket and require both
-  `Info.created_at` and `Info.pid` to match before the normal client `Init` loop.
-  A probe timeout means unknown, never missing.
-- Keep using the verified descriptor for `Init`, so a replacement session cannot
-  receive the attach through a second connection.
-- Preserve the `zmx attach ... <session>` argv shape required by den's procfs
-  liveness, ClaimBack SIGHUP, and restart recovery checks.
-- Leave existing `zmx attach` create-or-attach behavior unchanged.
-
-`created_at` has one-second granularity. Adding `pid` distinguishes normal
-same-second recreation; same-second PID reuse remains a theoretical residual. Do
-not change the frozen `Info` wire struct. If that residual is unacceptable, a
-future random instance id needs a new IPC tag and a separate design decision.
-
-This zmx work requires a separate feature branch and explicit user approval. If it
-is not approved, the first release must either accept and document the disappearance
-race or stop before attach; it must not claim identity protection it does not have.
+A future same-connected-socket identity check in zmx needs a separate design and
+approval. The frozen `Info` wire struct remains unchanged.
 
 ### 4.3 Takeover and tab routing
 
@@ -254,9 +238,11 @@ behavior remains unproven.
 - Routed restore with a live root or member viewer returns an error and causes no
   host screen, tab, process, route, or journal side effects.
 - Old request fixtures still round-trip; old daemons fail closed in the app.
-- `zmx attach --existing` proves missing-session, stale-created, stale-pid,
-  correct-identity, and replacement-during-attach cases. Its argv remains visible
-  to den procfs recovery. Existing zmx attach behavior remains unchanged.
+- CLI `attach-existing` proves exact request fields and plain `zmx attach` argv;
+  missing or stale daemon identities return `no-session` without an exec.
+  `detach-viewer` sends the exact session and route.
+- The accepted den-only handoff race is visible in app and release documentation.
+  No test claims that replacement during the handoff is prevented.
 
 ### App tests
 
@@ -265,6 +251,8 @@ behavior remains unproven.
   non-positive, or ambiguous identity rows.
 - Quote every SSH remote command through one hardened construction path with
   hostile-input tests.
+- Missing capability, stale identity, and the accepted den-only handoff limitation
+  have visible UI text.
 - Own reconnect in one session controller; libraries and views do not start
   independent retry loops.
 - Rotation, resize, tab switch, close, and process death do not kill remote sessions.
@@ -314,8 +302,8 @@ One VM runs the Android emulator and APK; the other runs the den integration pee
 
 ## 7. Current gates
 
-- Explicit approval for the small zmx attach `--existing` branch.
-- Verified VM SSH trust or an authorized out-of-band console path.
-- Explicit agreement to the official Android SDK terms before SDK download.
+- A new sustainable Android test VM with verified SSH or console trust on the right
+  niri desktop. SDK terms are approved; installation stays inside that VM.
 - cbssh transport, reverse route bridge, and termlib rendering spike results.
-- Claim/attach compensation and routed-restore regression proof in the den VMs.
+- Claim/attach compensation and remaining root/post-sweep routed-restore proof.
+- App-visible documentation of the accepted den-only handoff race.
