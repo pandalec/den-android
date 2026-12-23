@@ -1,0 +1,67 @@
+name: library-spikes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/library-spikes.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cbssh-jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: connectbot/cbssh
+          ref: b03a7c305bc6fe9fa4bb79dbc427c2c049a0d7cb
+          path: cbssh
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with:
+          gradle-version: "9.9.3"
+      - run: >-
+          gradle :sshlib:test
+          --tests 'org.connectbot.sshlib.KnownHostsVerifierTest'
+          --tests 'org.connectbot.sshlib.client.SessionChannelTest'
+          --tests 'org.connectbot.sshlib.client.SessionWindowSizeTest'
+          --tests 'org.connectbot.sshlib.client.SessionEnvironmentTest'
+          --tests 'org.connectbot.sshlib.client.SshChannelRegistryTest'
+          --tests 'org.connectbot.sshlib.client.ForwardingChannelTest'
+          --tests 'org.connectbot.sshlib.client.ForwardingListenerTest'
+          --tests 'org.connectbot.sshlib.client.PingConnectionTest'
+          --tests 'org.connectbot.sshlib.client.PortForwarderDisconnectTest'
+          --tests 'org.connectbot.sshlib.client.SshConnectionKeepAliveTest'
+          --stacktrace
+        working-directory: cbssh
+
+  termlib-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: connectbot/termlib
+          ref: fd428c04a4b1dc47a7b9137bc5a580e35b45c59a
+          path: termlib
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with:
+          gradle-version: "9.9.4"
+      - run: printf 'ANDROID_HOME=%s\n' "$ANDROID_HOME" && cmake --version && ls "$ANDROID_HOME/ndk"
+        working-directory: termlib
+      - run: gradle :lib:test --tests 'org.connectbot.terminal.PipelineThreadingTest' --stacktrace
+        working-directory: termlib
