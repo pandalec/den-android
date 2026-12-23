@@ -54,8 +54,9 @@ input, and terminal rendering.
 - Existing SSH remote-driven mode already supplies host-side attach processes,
   route registration, procfs liveness/recovery, claim/claim-back, and
   `ClientRequest` routing. Reuse it rather than building a parallel remote protocol.
-- Whole-workspace routing needs a live routed attach leg for the workspace root and
-  every real member tab. A command from an unattached root or background member can
+- Whole-workspace routing needs a live routed attach leg for a real workspace root,
+  when one exists, and every real member tab. Synthetic workspace rows are never
+  attach legs. A command from an unattached real root or background member can
   otherwise fall back to local drawing or ClaimBack. Only the selected tab is
   rendered and receives input; background legs remain attached for routing.
 - The app should invoke the host den CLI over SSH for ping, list, claim, attach, and
@@ -155,15 +156,16 @@ race or stop before attach; it must not claim identity protection it does not ha
 
 Use the existing claim, attach, route, and ClaimBack path with this sequence:
 
-1. Refresh `den list` and `zmx list`; validate the root and every member name,
-   `created`, and `pid` before claiming anything.
+1. Refresh `den list` and `zmx list`; validate every real root and member name,
+   `created`, and `pid` before claiming anything. Skip synthetic roots.
 2. Use one SSH master per workspace with concurrent attach channels and one reverse
    route transport. The app serves `ClientRequest` on that route. Keep a routed leg
-   for the root and every real member, but render and accept input for only the
-   selected tab.
-3. Run `den claim <workspace>`, then attach the root first and every member with
-   `attach-existing`. Registering the root route before zmx `Init` keeps
-   `remote_owned` guarding workspace-kind auto-restore.
+   for a real root when present and every real member, but render and accept input
+   for only the selected tab.
+3. Run `den claim <workspace>`, then attach a real root first when present and every
+   member with `attach-existing`. Registering the root route before zmx `Init` keeps
+   `remote_owned` guarding workspace-kind auto-restore. Member routes provide the
+   workspace guard when no real root exists.
 4. App tab taps switch only the rendered leg; they do not run plain host
    `den focus`. Commands inside remote sessions carry `DEN_SESSION` and arrive as
    routed `FocusTab`, `EnsureTab`, or `OpenWorkspace` requests.
@@ -278,10 +280,11 @@ Reconnect ownership, rotation/resize, UI, and device behavior remain unimplement
 
 One VM runs the Android emulator and APK; the other runs the den integration peer.
 
-- Fresh list shows the real root and tabs and no synthesized attach candidate.
-- Takeover keeps routed legs for the root and every member while rendering only the
-  selected tab. A command from the root or a background member cannot trigger
-  ClaimBack, auto-restore, or host drawing while its viewer is live.
+- Fresh list shows a real root when present and the tabs, with no synthesized attach
+  candidate. Root-only and tab-only workspaces attach only real legs.
+- Takeover keeps routed legs for a real root when present and every member while
+  rendering only the selected tab. A command from a real root or a background member
+  cannot trigger ClaimBack, auto-restore, or host drawing while its viewer is live.
 - Explicit attach shows the expected editor/process and accepts input/output.
 - Tab switch preserves every remote session name, `created`, `pid`, and process
   identity. Only the selected leg renders and receives input.

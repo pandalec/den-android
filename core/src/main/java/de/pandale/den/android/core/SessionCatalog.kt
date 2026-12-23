@@ -43,6 +43,12 @@ object SessionCatalog {
         )
     }
 
+    fun realRoot(rows: List<SessionRow>, zmxNames: Set<String>, workspace: String): SessionRow? {
+        return candidateRows(rows, zmxNames) {
+            it.kind == "workspace" && it.name == workspace
+        }.singleOrNull()
+    }
+
     fun byWorkspace(tabs: List<TabSession>): Map<String, List<TabSession>> {
         return tabs.groupBy { it.workspace }.toSortedMap()
     }

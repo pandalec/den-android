@@ -1,0 +1,116 @@
+package de.pandale.den.android.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class AttachPlanTest {
+    private val root = SessionRow(
+        name = "workspace-one",
+        kind = "workspace",
+        displayName = "one",
+        workspace = null,
+        created = 40,
+        pid = 1000,
+    )
+    private val tab = SessionRow(
+        name = "workspace-one:editor",
+        kind = "tab",
+        displayName = "editor",
+        workspace = "workspace-one",
+        created = 42,
+        pid = 1234,
+    )
+    private val alpha = SessionRow(
+        name = "workspace-one:alpha",
+        kind = "tab",
+        displayName = "alpha",
+        workspace = "workspace-one",
+        created = 41,
+        pid = 1200,
+    )
+
+    @Test
+    fun rootAndMembersArePlannedInStableOrder() {
+        val plan = AttachPlan.forWorkspace(
+            listOf(root, tab, alpha),
+            setOf(root.name, tab.name, alpha.name),
+            root.name,
+        )
+
+        assertEquals(SessionIdentity(root.name, 40, 1000), plan.root)
+        assertEquals(listOf(alpha.name, tab.name), plan.tabs.map { it.identity.name })
+        assertEquals(listOf(root.name, alpha.name, tab.name), plan.legs.map { it.name })
+    }
+
+    @Test
+    fun tabOnlyWorkspaceSkipsSyntheticRoot() {
+        val synthetic = root.copy(pid = 0)
+        val plan = AttachPlan.forWorkspace(
+            listOf(synthetic, tab),
+            setOf(root.name, tab.name),
+            root.name,
+        )
+
+        assertNull(plan.root)
+        assertEquals(listOf(tab.name), plan.legs.map { it.name })
+    }
+
+    @Test
+    fun rootOnlyWorkspaceKeepsRealRoot() {
+        val plan = AttachPlan.forWorkspace(listOf(root), setOf(root.name), root.name)
+
+        assertEquals(SessionIdentity(root.name, 40, 1000), plan.root)
+        assertEquals(0, plan.tabs.size)
+        assertEquals(listOf(root.name), plan.legs.map { it.name })
+    }
+
+    @Test
+    fun workspaceWithoutRealSessionsIsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            AttachPlan.forWorkspace(listOf(root.copy(pid = 0)), setOf(root.name), root.name)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AttachPlan.forWorkspace(emptyList(), emptySet(), "bad name")
+        }
+    }
+
+    @Test
+    fun ambiguousRealRootIsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            AttachPlan.forWorkspace(
+                listOf(root, root.copy(created = 41)),
+                setOf(root.name),
+                root.name,
+            )
+        }
+    }
+
+    @Test
+    fun reconnectRequiresExactLegIdentities() {
+        val rows = listOf(root, tab)
+        val names = setOf(root.name, tab.name)
+        val previous = AttachPlan.forWorkspace(rows, names, root.name)
+        val retitled = AttachPlan.validateReconnect(
+            previous,
+            listOf(root, tab.copy(displayName = "new title")),
+            names,
+        )
+        assertEquals("new title", retitled.tabs.single().displayName)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            AttachPlan.validateReconnect(previous, listOf(root, tab.copy(pid = 9999)), names)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AttachPlan.validateReconnect(previous, listOf(tab), setOf(tab.name))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AttachPlan.validateReconnect(
+                previous,
+                listOf(root, tab, alpha),
+                setOf(root.name, tab.name, alpha.name),
+            )
+        }
+    }
+}
