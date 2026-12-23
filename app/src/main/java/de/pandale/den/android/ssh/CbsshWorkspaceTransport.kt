@@ -5,8 +5,14 @@ import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.WorkspaceTransport
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -143,6 +149,19 @@ class CbsshWorkspaceTransport private constructor(
         }
     }
 
+    suspend fun routeBridge(command: String): CbsshRouteBridge {
+        val session = openSession()
+        try {
+            if (!session.requestExec(command)) {
+                throw SshTransportException("SSH server rejected route bridge exec")
+            }
+            return CbsshRouteBridge(session)
+        } catch (error: Throwable) {
+            session.close()
+            throw error
+        }
+    }
+
     suspend fun remotePortForward(
         remoteBindAddress: String,
         remoteBindPort: Int,
@@ -165,6 +184,144 @@ class CbsshWorkspaceTransport private constructor(
         return client.openSession() ?: throw SshTransportException("Could not open SSH session")
     }
 }
+
+class CbsshRouteBridge internal constructor(
+    private val session: SshSession,
+) : Closeable {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val closed = AtomicBoolean(false)
+    private val finished = AtomicBoolean(false)
+    private val failure = AtomicReference<Throwable?>(null)
+    private val endpointInput = PipedInputStream(ROUTE_PIPE_BYTES)
+    private val hostOutput = PipedOutputStream(endpointInput)
+    private val hostInput = PipedInputStream(ROUTE_PIPE_BYTES)
+    private val endpointOutput = PipedOutputStream(hostInput)
+    private val stderr = ByteArrayOutputStream()
+
+    val input: InputStream = endpointInput
+    val output: OutputStream = endpointOutput
+
+    init {
+        scope.launch {
+            try {
+                for (chunk in session.stdout) {
+                    hostOutput.write(chunk)
+                }
+            } catch (error: Throwable) {
+                recordFailure(error)
+            } finally {
+                closeQuietly(hostOutput)
+            }
+        }
+        scope.launch {
+            try {
+                val buffer = ByteArray(ROUTE_PIPE_BYTES)
+                while (!closed.get() && !finished.get()) {
+                    val count = hostInput.read(buffer)
+                    if (count < 0) {
+                        if (!closed.get() && !finished.get()) {
+                            session.sendEof()
+                        }
+                        break
+                    }
+                    if (count > 0) {
+                        session.write(buffer.copyOf(count))
+                    }
+                }
+            } catch (error: Throwable) {
+                recordFailure(error)
+            } finally {
+                closeQuietly(hostInput)
+            }
+        }
+        scope.launch {
+            try {
+                for (chunk in session.stderr) {
+                    appendStderr(chunk)
+                }
+            } catch (error: Throwable) {
+                recordFailure(error)
+            }
+        }
+        scope.launch {
+            try {
+                session.exitInfo.await()
+            } catch (error: Throwable) {
+                recordFailure(error)
+            } finally {
+                finished.set(true)
+                closeQuietly(hostOutput)
+                closeQuietly(hostInput)
+            }
+        }
+    }
+
+    suspend fun awaitExit(): Int {
+        failure.get()?.let {
+            throw SshTransportException("SSH route bridge failed: ${it.message}", it)
+        }
+        return when (val exit = session.exitInfo.await()) {
+            is SessionExit.Status -> {
+                if (exit.code !in 0L..255L) {
+                    throw SshTransportException("SSH route bridge returned invalid exit status ${exit.code}")
+                }
+                exit.code.toInt()
+            }
+            is SessionExit.Signal -> throw SshTransportException(
+                "SSH route bridge terminated by signal ${exit.signalName}",
+            )
+            null -> throw SshTransportException("SSH route bridge exited without a status")
+        }
+    }
+
+    @Synchronized
+    fun stderrText(): String {
+        return String(stderr.toByteArray(), Charsets.UTF_8)
+    }
+
+    @Synchronized
+    private fun appendStderr(chunk: ByteArray) {
+        val remaining = MAX_ROUTE_STDERR_BYTES - stderr.size()
+        if (remaining > 0) {
+            stderr.write(chunk, 0, minOf(remaining, chunk.size))
+        }
+    }
+
+    private fun recordFailure(error: Throwable) {
+        if (!closed.get() && !finished.get() && failure.compareAndSet(null, error)) {
+            try {
+                session.close()
+            } catch (closeError: Throwable) {
+                error.addSuppressed(closeError)
+            }
+        }
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            finished.set(true)
+            try {
+                session.close()
+            } finally {
+                closeQuietly(hostOutput)
+                closeQuietly(hostInput)
+                closeQuietly(endpointOutput)
+                closeQuietly(endpointInput)
+                scope.cancel()
+            }
+        }
+    }
+}
+
+private fun closeQuietly(resource: Closeable) {
+    try {
+        resource.close()
+    } catch (_: Throwable) {
+    }
+}
+
+private const val ROUTE_PIPE_BYTES = 65536
+private const val MAX_ROUTE_STDERR_BYTES = 16 * 1024
 
 private class CbsshAttachLeg(
     override val identity: SessionIdentity,

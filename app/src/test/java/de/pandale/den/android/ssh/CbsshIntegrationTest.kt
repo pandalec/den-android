@@ -1,8 +1,14 @@
 package de.pandale.den.android.ssh
 
 import de.pandale.den.android.core.ClaimedByOtherException
+import de.pandale.den.android.core.DenCommand
+import de.pandale.den.android.core.Frame
+import de.pandale.den.android.core.FrameType
+import de.pandale.den.android.core.RouteBridgeCodec
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
+import de.pandale.den.android.core.ViewerRoute
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -12,8 +18,11 @@ import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import org.connectbot.sshlib.PortForwarder
 import org.connectbot.sshlib.PublicKey
@@ -268,6 +277,112 @@ class CbsshIntegrationTest {
             server.close()
             worker.join(1000)
         }
+    }
+
+    @Test
+    fun routeBridgeExchangesBinaryUnixDataAndHalfCloses() = runBlocking {
+        val transport = connect()
+        val route = ViewerRoute(
+            "${required("DEN_SSH_TEST_RUNTIME")}/android-raw-${System.nanoTime()}.sock",
+            "android-test",
+        )
+        var bridge: CbsshRouteBridge? = null
+        try {
+            val active = transport.routeBridge(routeCommandPrefix() + DenCommand.routeBridge(route))
+            bridge = active
+            withTimeout(30_000) {
+                assertTrue(routeIo { RouteBridgeCodec.readMagic(active.input) })
+                routeIo { RouteBridgeCodec.writeMagic(active.output) }
+                val script = """
+                    import hashlib,socket,sys
+                    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    s.settimeout(10)
+                    s.connect(sys.argv[1])
+                    s.sendall(b'{"op":"close","workspace":"android-contract-one"}\n')
+                    r=bytearray()
+                    while True:
+                        c=s.recv(65536)
+                        if not c: break
+                        r.extend(c)
+                    print(hashlib.sha256(r).hexdigest())
+                    print(len(r))
+                """.trimIndent()
+                val client = async {
+                    transport.exec(ShellQuote.command(listOf("python3", "-c", script, route.path)))
+                }
+                val opened = checkNotNull(routeIo { RouteBridgeCodec.readFrame(active.input) })
+                assertEquals(FrameType.OPEN, opened.type)
+                val id = opened.connectionId
+                val request = ByteArrayOutputStream()
+                var complete = false
+                while (!complete) {
+                    val frame = checkNotNull(routeIo { RouteBridgeCodec.readFrame(active.input) })
+                    assertEquals(FrameType.DATA, frame.type)
+                    assertEquals(id, frame.connectionId)
+                    request.write(frame.payload)
+                    complete = frame.payload.last() == '\n'.code.toByte()
+                }
+                assertEquals(
+                    "{\"op\":\"close\",\"workspace\":\"android-contract-one\"}\n",
+                    String(request.toByteArray(), Charsets.UTF_8),
+                )
+
+                val reply = ByteArray(3_000_000) { index -> (index * 31 + 7).toByte() }
+                routeIo {
+                    var offset = 0
+                    while (offset < reply.size) {
+                        val end = minOf(offset + RouteBridgeCodec.MAX_DATA_BYTES, reply.size)
+                        RouteBridgeCodec.writeFrame(
+                            active.output,
+                            Frame.data(id, reply.copyOfRange(offset, end)),
+                        )
+                        offset = end
+                    }
+                    RouteBridgeCodec.writeFrame(active.output, Frame.close(id))
+                }
+                val closed = checkNotNull(routeIo { RouteBridgeCodec.readFrame(active.input) })
+                assertEquals(FrameType.CLOSE, closed.type)
+                assertEquals(id, closed.connectionId)
+                val result = client.await()
+                assertEquals(0, result.exitCode)
+                assertEquals(
+                    listOf(reply.sha256(), reply.size.toString()),
+                    result.stdout.trim().lines(),
+                )
+                assertTrue(result.stderr.isEmpty())
+
+                active.output.close()
+                assertEquals(0, active.awaitExit())
+                assertTrue(active.stderrText().isEmpty())
+            }
+        } finally {
+            bridge?.close()
+            try {
+                transport.exec(ShellQuote.command(listOf("rm", "-f", route.path)))
+            } catch (_: Throwable) {
+            }
+            transport.close()
+        }
+    }
+
+    private suspend fun <T> routeIo(block: () -> T): T {
+        return runInterruptible(Dispatchers.IO) { block() }
+    }
+
+    private fun routeCommandPrefix(): String {
+        val runtime = required("DEN_SSH_TEST_RUNTIME")
+        val bin = required("DEN_SSH_TEST_BIN")
+        return ShellQuote.command(
+            listOf(
+                "env",
+                "PATH=$bin:/usr/local/bin:/usr/bin:/bin",
+                "XDG_RUNTIME_DIR=$runtime",
+                "ZMX_DIR=$runtime/zmx",
+                "XDG_CONFIG_HOME=$runtime/config",
+                "XDG_STATE_HOME=$runtime/state",
+                "XDG_CACHE_HOME=$runtime/cache",
+            ),
+        ) + " "
     }
 
     private suspend fun connect(config: DenSshConfig = config()): CbsshWorkspaceTransport {

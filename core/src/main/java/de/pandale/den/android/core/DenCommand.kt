@@ -7,6 +7,19 @@ object DenCommand {
 
     fun zmxList(): String = ShellQuote.command(listOf("zmx", "list", "--short"))
 
+    fun routeBridge(route: ViewerRoute): String {
+        return ShellQuote.command(
+            listOf(
+                "env",
+                "DEN_ROUTE=${route.path}",
+                "DEN_CLIENT=${route.client}",
+                "den",
+                "route-bridge",
+                route.path,
+            ),
+        )
+    }
+
     fun claim(workspace: String): String {
         SessionName.requireValid(workspace)
         return ShellQuote.command(listOf("den", "claim", workspace))

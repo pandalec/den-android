@@ -39,6 +39,21 @@ class DenCommandTest {
     }
 
     @Test
+    fun buildsRouteBridgeCommand() {
+        assertEquals(
+            "'env' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
+                "'den' 'route-bridge' '/run/user/1000/den/client-ab12.sock'",
+            DenCommand.routeBridge(route),
+        )
+        val spaced = ViewerRoute("/run/user/1000/den route/a.sock", "android-1")
+        assertEquals(
+            "'env' 'DEN_ROUTE=/run/user/1000/den route/a.sock' 'DEN_CLIENT=android-1' " +
+                "'den' 'route-bridge' '/run/user/1000/den route/a.sock'",
+            DenCommand.routeBridge(spaced),
+        )
+    }
+
+    @Test
     fun quotesRouteEnvironmentAsOneArgument() {
         val spaced = ViewerRoute("/run/user/1000/den route/a.sock", "android-1")
         assertEquals(
