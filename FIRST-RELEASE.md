@@ -3,7 +3,7 @@
 Status: authoritative working scope, 2026-12-23. Den pid listing and
 attach-existing/detach-viewer daemon operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. The app scaffold and 41 pure core tests pass, and repeated GitHub scaffold
+coverage. The app scaffold and 47 pure core tests pass, and repeated GitHub scaffold
 APK builds pass. Host CLI is implemented with the accepted den-only race; no zmx
 changes are planned. The headless den-d VM runs host builds and verifies the APK label
 `Den`. Android runtime spikes, app transport/controller/UI, and device tests remain
@@ -124,7 +124,7 @@ The internal host CLI `attach-existing <session> <created> <pid>` and
 The Kotlin core now enumerates root-only and tab-only workspaces and requires a
 validated `ViewerRoute` for attach and detach commands. Attach commands set the exact
 `DEN_ROUTE` and `DEN_CLIENT` environment through `env`; detach uses the same route
-value. Den-d evidence `run.m06kPF` records 41 passing core tests, lint, APK assembly,
+value. Den-d evidence `run.fVF3cj` records 47 passing core tests, lint, APK assembly,
 and `aapt2` verification of package `de.pandale.den.android` and label `Den`.
 
 ### 4.2 Accepted den-only handoff race
@@ -204,10 +204,31 @@ Implementation status: the narrow `is_viewed(from)` guard, member dead-route
 regression, and unviewed control pass focused den-c suites: 78 remote-driven, 10
 restore, and 7 headless tests. Root-viewer and post-sweep acceptance cases remain.
 
+### 4.5 Workspace controller
+
+`WorkspaceController` owns one suspend `WorkspaceTransport` and serializes state with a
+mutex. Capability and identity validation finish before mutation. Takeover claims the
+workspace, attaches the real root first and every member over one shared `ViewerRoute`,
+and selects a render tab locally. Failed claim or attach closes attempted legs, detaches
+exact attempted session+route pairs in reverse order, runs `den focus` for ClaimBack,
+and closes the transport while preserving the original error. Explicit detach closes
+legs and exact viewers in reverse order, closes the transport, and is idempotent.
+
+Six fake-transport tests in den-d evidence `run.fVF3cj` prove listing, shared-route
+takeover, app-local selection, attach and claim compensation, reverse idempotent
+detach, and missing-capability refusal. The real SSH adapter and reconnect flow remain
+unimplemented.
+
 ## 5. Android transport and rendering spikes
 
 The transport is not decided yet. Prove the smallest reusable stack before building
 the app around it:
+
+Real payload status: two genuine OpenSSH runs in disposable den-c evidence
+`cbssh-payload-20261223-154759` passed with exact 300-byte and 500-byte binary payload
+hashes in both directions and zero failures. This proves cbssh remote TCP forwarding
+on the host JVM. It does not prove Android runtime, external-interface binding, the
+UNIX-socket bridge, or termlib rendering.
 
 - cbssh has public-key auth, strict host-key verification, exec PTYs, resize,
   concurrent channels, and high-level TCP forwarding. Prove Android runtime
@@ -233,8 +254,9 @@ the app around it:
   write a new SSH stack or VT parser.
 
 Spike status: run 51346841435 passes the selected cbssh host-JVM tests and termlib's
-filtered `PipelineThreadingTest` after building the host JNI library. Android runtime
-behavior remains unproven.
+filtered `PipelineThreadingTest` after building the host JNI library. Real cbssh
+forwarding payload proof is recorded in `cbssh-payload-20261223-154759`. Android
+runtime behavior and the reverse UNIX route bridge remain unproven.
 
 ## 6. Acceptance and evidence matrix
 
@@ -317,6 +339,7 @@ One VM runs the Android emulator and APK; the other runs the den integration pee
 - Headless den-d has verified SSH trust, static LAN addressing, idempotent SDK/Gradle
   provisioning, and repeatable host builds. Emulator system images, AVD acceptance,
   and the two-VM integration run still need an explicit memory target.
-- cbssh transport, reverse route bridge, and termlib rendering spike results.
+- Android cbssh runtime, reverse UNIX route bridge, and termlib rendering results;
+  host-JVM remote TCP payload proof is complete.
 - Claim/attach compensation and remaining root/post-sweep routed-restore proof.
 - App-visible documentation of the accepted den-only handoff race.

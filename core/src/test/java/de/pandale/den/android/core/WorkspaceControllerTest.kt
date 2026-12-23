@@ -1,0 +1,217 @@
+package de.pandale.den.android.core
+
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private const val WORKSPACE = "workspace-one"
+private val ROOT = SessionIdentity(WORKSPACE, 40, 1000)
+private val ALPHA = SessionIdentity("workspace-one:alpha", 41, 1200)
+private val EDITOR = SessionIdentity("workspace-one:editor", 42, 1234)
+private val TAB_TWO = SessionIdentity("workspace-two:editor", 43, 1300)
+private val ROUTE = ViewerRoute("/run/user/1000/den/android-one.sock", "android-1")
+private const val PING =
+    """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":16}"""
+private const val PING_WITHOUT_CAPABILITY =
+    """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":0}"""
+private val ROWS =
+    """
+    [
+      {"name":"workspace-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000},
+      {"name":"workspace-one:editor","kind":"tab","display":"editor","workspace":"workspace-one","created":42,"pid":1234},
+      {"name":"workspace-one:alpha","kind":"tab","display":"alpha","workspace":"workspace-one","created":41,"pid":1200},
+      {"name":"workspace-two:editor","kind":"tab","display":"editor","workspace":"workspace-two","created":43,"pid":1300}
+    ]
+    """.trimIndent()
+private val ZMX = listOf(ROOT.name, EDITOR.name, ALPHA.name, TAB_TWO.name)
+    .joinToString("\n", postfix = "\n")
+
+private class FakeLeg(
+    override val identity: SessionIdentity,
+    private val events: MutableList<String>,
+) : AttachLeg {
+    var closed = false
+
+    override suspend fun close() {
+        closed = true
+        events += "close:${identity.name}"
+    }
+}
+
+private class FakeTransport(
+    var pingText: String = PING,
+    private val rowsText: String = ROWS,
+    private val zmxText: String = ZMX,
+) : WorkspaceTransport {
+    val events = mutableListOf<String>()
+    val execCommands = mutableListOf<String>()
+    val attachCommands = mutableListOf<String>()
+    val attachIdentities = mutableListOf<SessionIdentity>()
+    val legs = mutableListOf<FakeLeg>()
+    var failAttach: String? = null
+    var failExec: String? = null
+    var closeCount = 0
+
+    override suspend fun exec(command: String): CommandResult {
+        events += "exec:$command"
+        execCommands += command
+        if (command == failExec) throw IOException("exec failure")
+        val stdout = when (command) {
+            DenCommand.ping() -> pingText
+            DenCommand.list() -> rowsText
+            DenCommand.zmxList() -> zmxText
+            else -> ""
+        }
+        return CommandResult(command, 0, stdout, "")
+    }
+
+    override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
+        events += "attach:${identity.name}"
+        attachCommands += command
+        attachIdentities += identity
+        if (identity.name == failAttach) throw IOException("attach failure")
+        return FakeLeg(identity, events).also { legs += it }
+    }
+
+    override suspend fun close() {
+        closeCount += 1
+        events += "transport-close"
+    }
+}
+
+class WorkspaceControllerTest {
+    @Test
+    fun listsExistingWorkspacesWithCapabilityCheck() = runBlocking {
+        val transport = FakeTransport()
+        val workspaces = WorkspaceController(transport).listWorkspaces()
+
+        assertEquals(listOf(WORKSPACE, "workspace-two"), workspaces.map { it.workspace })
+        assertEquals(3, workspaces[0].renderTabs.size)
+        assertEquals(1, workspaces[1].renderTabs.size)
+        assertEquals(
+            listOf(DenCommand.ping(), DenCommand.list(), DenCommand.zmxList()),
+            transport.execCommands,
+        )
+    }
+
+    @Test
+    fun takeoverUsesSharedRouteAndSelectionIsAppLocal() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        val state = controller.takeover(WORKSPACE, ROUTE)
+
+        assertEquals(ALPHA.name, state.selected.identity.name)
+        assertEquals(3, state.attachedCount)
+        assertEquals(ROUTE, state.route)
+        assertEquals(listOf(ROOT, ALPHA, EDITOR), transport.attachIdentities)
+        assertEquals(
+            transport.attachIdentities.map { DenCommand.attachExisting(it, ROUTE) },
+            transport.attachCommands,
+        )
+
+        val eventCount = transport.events.size
+        val selected = controller.select(EDITOR.name)
+        assertEquals(EDITOR.name, selected.identity.name)
+        assertEquals(selected, controller.state()?.selected)
+        assertEquals(eventCount, transport.events.size)
+    }
+
+    @Test
+    fun attachFailureCompensatesAttemptedLegsAndPreservesCause() {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        transport.failAttach = ALPHA.name
+
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        }
+
+        assertEquals("attach failure", error.message)
+        runBlocking {
+            assertNull(controller.state())
+            assertEquals(
+                listOf(
+                    "close:${ROOT.name}",
+                    "exec:${DenCommand.detachViewer(ALPHA.name, ROUTE)}",
+                    "exec:${DenCommand.detachViewer(ROOT.name, ROUTE)}",
+                    "exec:${DenCommand.focus(WORKSPACE)}",
+                    "transport-close",
+                ),
+                transport.events.takeLast(5),
+            )
+            assertFalse(transport.attachIdentities.contains(EDITOR))
+            assertEquals(1, transport.closeCount)
+        }
+    }
+
+    @Test
+    fun claimFailureClosesTransportWithoutAttaching() {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        transport.failExec = DenCommand.claim(WORKSPACE)
+
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        }
+
+        assertEquals("exec failure", error.message)
+        runBlocking {
+            assertNull(controller.state())
+            assertEquals(
+                listOf("exec:${DenCommand.focus(WORKSPACE)}", "transport-close"),
+                transport.events.takeLast(2),
+            )
+            assertTrue(transport.attachCommands.isEmpty())
+            assertEquals(1, transport.closeCount)
+        }
+    }
+
+    @Test
+    fun detachIsReverseOrderedAndIdempotent() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        transport.events.clear()
+
+        controller.detach()
+
+        assertEquals(
+            listOf(
+                "close:${EDITOR.name}",
+                "close:${ALPHA.name}",
+                "close:${ROOT.name}",
+                "exec:${DenCommand.detachViewer(EDITOR.name, ROUTE)}",
+                "exec:${DenCommand.detachViewer(ALPHA.name, ROUTE)}",
+                "exec:${DenCommand.detachViewer(ROOT.name, ROUTE)}",
+                "transport-close",
+            ),
+            transport.events,
+        )
+        assertTrue(transport.legs.all { it.closed })
+        assertNull(controller.state())
+        val eventCount = transport.events.size
+        controller.detach()
+        assertEquals(eventCount, transport.events.size)
+        assertEquals(1, transport.closeCount)
+    }
+
+    @Test
+    fun missingCapabilityFailsBeforeMutation() {
+        val transport = FakeTransport(pingText = PING_WITHOUT_CAPABILITY)
+        val controller = WorkspaceController(transport)
+
+        val error = assertThrows(IllegalStateException::class.java) {
+            runBlocking { controller.listWorkspaces() }
+        }
+
+        assertTrue(error.message.orEmpty().contains("capability"))
+        assertEquals(listOf("exec:${DenCommand.ping()}"), transport.events)
+        assertTrue(transport.attachCommands.isEmpty())
+        assertEquals(0, transport.closeCount)
+    }
+}
