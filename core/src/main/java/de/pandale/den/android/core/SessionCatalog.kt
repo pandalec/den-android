@@ -27,20 +27,10 @@ data class TabSession(
 
 object SessionCatalog {
     fun realTabs(rows: List<SessionRow>, zmxNames: Set<String>): List<TabSession> {
-        val candidates = rows.filter {
-            it.host == null &&
-                it.kind == "tab" &&
-                it.name in zmxNames &&
-                !it.workspace.isNullOrBlank() &&
-                it.created > 0 &&
-                it.pid > 0
+        val candidates = candidateRows(rows, zmxNames) {
+            it.kind == "tab" && !it.workspace.isNullOrBlank()
         }
-        return candidates.groupBy { it.name }.values.map { matches ->
-            val distinct = matches.distinct()
-            if (distinct.size != 1) {
-                throw IllegalArgumentException("ambiguous session ${matches.first().name}")
-            }
-            val row = distinct.single()
+        return candidates.map { row ->
             TabSession(
                 identity = SessionIdentity(row.name, row.created, row.pid),
                 workspace = checkNotNull(row.workspace),
@@ -55,5 +45,26 @@ object SessionCatalog {
 
     fun byWorkspace(tabs: List<TabSession>): Map<String, List<TabSession>> {
         return tabs.groupBy { it.workspace }.toSortedMap()
+    }
+
+    private fun candidateRows(
+        rows: List<SessionRow>,
+        zmxNames: Set<String>,
+        predicate: (SessionRow) -> Boolean,
+    ): List<SessionRow> {
+        val candidates = rows.filter {
+            it.host == null &&
+                it.name in zmxNames &&
+                it.created > 0 &&
+                it.pid > 0 &&
+                predicate(it)
+        }
+        return candidates.groupBy { it.name }.values.map { matches ->
+            val distinct = matches.distinct()
+            if (distinct.size != 1) {
+                throw IllegalArgumentException("ambiguous session ${matches.first().name}")
+            }
+            distinct.single()
+        }
     }
 }
