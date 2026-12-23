@@ -63,5 +63,5 @@ jobs:
           gradle-version: "9.9.4"
       - run: printf 'ANDROID_HOME=%s\n' "$ANDROID_HOME" && cmake --version && ls "$ANDROID_HOME/ndk"
         working-directory: termlib
-      - run: gradle :lib:test --tests 'org.connectbot.terminal.PipelineThreadingTest' --stacktrace
+      - run: gradle :lib:testDebugUnitTest --tests 'org.connectbot.terminal.PipelineThreadingTest' --stacktrace
         working-directory: termlib
