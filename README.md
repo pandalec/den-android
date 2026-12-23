@@ -5,22 +5,26 @@ of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
 Current status, 2026-12-23: the verified checkpoint is the current private `main`
-slice on base `dd4e382`, with 270 passing hermetic tests, 18 passing real two-VM SSH
-integration tests, and four passing on-device Android acceptance tests. Den pid
+slice on base `1d1c32e`, with 278 passing hermetic tests, 18 passing real two-VM SSH
+integration tests, and ten passing on-device Android instrumentation tests. Den pid
 listing, attach-existing/detach-viewer operations, the attach-ready handshake and
 the generic host route bridge are implemented on `feat/android-attach-existing`.
 The worktree adds the binary route codec, no-PTY cbssh adapter, a typed ClientRequest
 endpoint (49 tests; independent re-review found no blocking, high, or medium issues),
 a client session (52 tests; named input cannot be redirected by host focus and
 host-driven tab mutations update UI state), and a visible Compose
-Connect/list/takeover/tab/raw-I/O/detach/reconnect workflow. Raw Compose output
-remains an interim preview, not a VT terminal; termlib
-JNI/keys/paste/resize/scrollback remains unimplemented and unproven. The headless
+Connect/list/takeover/tab/detach/reconnect workflow. Terminal rendering uses
+`org.connectbot:termlib:0.4.0` with a per-leg emulator registry: real VT rendering,
+special keys, bracketed paste, resize with verified rows/columns ordering, and the
+fixed 1000-line scrollback are all proven on the emulator, including an end-to-end
+test where remote `stty size` reported the resized geometry through the whole
+termlib-to-remote-PTY chain. The headless
 den-d VM runs host builds and verifies the APK label `Den`. The separate den-e
 emulator VM (4 vCPUs, 8 GiB RAM, 40 GiB disk) is booted and provisioned on the right
 niri output, and its API 37 x86_64 AVD passed listing, takeover, tab switching,
-detach, reconnect, visible host-key error, and host-close auto-detach tests.
-Physical phone, separate windows, creation, public visibility, branch protection,
+detach, reconnect, visible host-key error, host-close auto-detach, live remote-shell
+keyboard/paste/resize, and the focused termlib JNI/VT/keys/paste/resize/scrollback
+tests. Physical phone, separate windows, creation, public visibility, branch protection,
 and release publication remain later approvals.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
@@ -55,11 +59,13 @@ tests, and host/GitHub APK builds.
   EOF is exceptional; local close is normal. `DenClientSession` wires the controller,
   endpoint, and route bridge into one session (52 tests; named input cannot be
   redirected by host focus, and host-driven tab mutations update UI state). A visible
-  Compose workflow now covers Connect, list, takeover, tab switching, raw I/O, detach,
-  and reconnect; its raw output view is an interim preview, not a VT terminal, and
-  termlib rendering is not integrated yet. A debug-only activity and four androidTest
-  cases exercise the real workflow on the emulator. The manifest includes the Android
-  Internet permission.
+  Compose workflow now covers Connect, list, takeover, tab switching, terminal I/O,
+  detach, and reconnect. Rendering uses termlib `Terminal` composables backed by a
+  per-leg `DenTerminalRegistry` that keys emulators by exact attach-leg identity, so
+  reconnect closes and recreates emulators instead of reusing stale native state; a
+  bounded raw buffer remains only as a fallback. A debug-only activity and ten
+  androidTest cases exercise the real workflow and the termlib proofs on the
+  emulator. The manifest includes the Android Internet permission.
 - `:app:sshIntegrationTest` runs real server tests separately and is never up-to-date.
   The default unit-test task excludes `*IntegrationTest`, and `.github/workflows/build.yml`
   runs the hermetic core/app tests, lint, and both debug APK builds using the
@@ -97,28 +103,38 @@ All of this is host-JVM evidence, not Android runtime proof.
 
 ## Current checkpoint
 
-Den-d evidence `run.vnO35A` records 270 hermetic tests with zero failures, errors or
-skips across 21 XML files, followed by lint and both APK assemblies. The checkpoint
-APK is 16,259,763 bytes with SHA-256
-`24b788ebf32441f09ea2e5b52e64e6e1135ea1ba38afc0a0e0c27630debeb0b1`; the androidTest
-APK is 1,134,250 bytes with SHA-256
-`2864bed91efa5025cc82c9466b1028aa4ee9546c14bb0be4d487d2a080150abb`. `aapt2` verifies
+Den-d evidence `run.c9ofTY` records 278 hermetic tests with zero failures, errors or
+skips across 22 XML files, followed by lint and both APK assemblies. Build heaps are
+phase-specific because den-d is fixed at 2 GiB: tests and lint use a 512m Gradle heap
+with a 192m Kotlin daemon, and the assemble-only invocations use a 768m Gradle heap
+after the Kotlin daemons stop. The checkpoint app APK is 33,679,380 bytes with
+SHA-256 `7678a14f202fdd65b601d2d0acc2668b938aa671d32d29bce9acc98ef4f00d41`; the
+androidTest APK is 1,167,576 bytes with SHA-256
+`5ca71af2970b5aced8b8fee609b09cacc210461fc750a8e0aef6e97d32578640`. `aapt2` verifies
 package `de.pandale.den.android`, application label `Den`, and the Internet
-permission. The app APK is sideloadable but still has interim raw terminal output.
+permission, and the APK content listing contains `lib/x86_64/libjni_cb_term.so`.
+The app APK is sideloadable with real termlib VT rendering.
 
-Real two-VM evidence `ssh-run.2SU3I3` records 18 tests with zero failures, errors or
+Real two-VM evidence `ssh-run.u24BJm` records 18 tests with zero failures, errors or
 skips across 3 XML files (12 CbsshIntegration, 2 DenClientSessionIntegration, 4
 DenWorkspaceIntegration), using real den-c and the real route-helper, including a
-Close reply DATA + app CLOSE before the detach callback. These are host-JVM results.
+Close reply DATA + app CLOSE before the detach callback. These are host-JVM results
+run against the exact `run.c9ofTY` source.
 
-Den-e evidence `emu-run.FWhIO7-all` records `OK (4 tests)` on the API 37 x86_64 AVD
-using the exact `run.vnO35A` APKs. The tests cover real listing, whole-workspace
-takeover, existing-tab switching, explicit detach, reconnect identity preservation,
-a visible wrong-host-key error, and real host-close auto-detach. All four screenshots
-were inspected. `secret-scan.txt` records zero findings across 10 files and 8 actual
-secret patterns; `den-c-cleanup.txt` records an empty isolated zmx list, no route
-bridge process, and no client route socket. Termlib rendering and the remaining
-failure/rotation/network cases are still pending.
+Den-e evidence `emu-run.WzgWRnmr` records `OK (10 tests)` on the API 37 x86_64 AVD
+using the exact `run.c9ofTY` APKs. The five acceptance tests cover real listing,
+whole-workspace takeover, existing-tab switching, explicit detach, reconnect identity
+preservation, a visible wrong-host-key error, real host-close auto-detach, and a live
+remote bash session where typed keys, pasted text, and a resize all reached the
+remote PTY (remote `stty size` reported `33 101` after `emulator.resize(33, 101)`,
+proving the columns-to-widthChars and rows-to-heightRows mapping end to end). The
+five focused termlib tests prove ANSI/VT parsing with URL extraction, byte-exact
+special keys (Up, Enter, Ctrl-C), bracketed paste wrapping only when mode 2004 is
+enabled, resize callback rows/columns/pixel ordering, and the 1000-line scrollback
+cap. Logcat records the x86_64 `libjni_cb_term.so` native load and shows no fatal
+exceptions, ANRs, or native crashes. All five screenshots were inspected, including
+`shot-terminal-input.png` showing the live remote shell with executed key and paste
+input rendered by termlib.
 
 Previous endpoint checkpoint, retained as history: base commit `dd4e382` is pushed to
 private `main`; GitHub build `51398194811` passes. Den-d evidence `run.viz7K3`
@@ -143,13 +159,12 @@ hermetic and 14 real tests at that time; den CI `51398360369` passes.
   forwarding runs in disposable den-c evidence `cbssh-payload-20261223-154759` also
   delivered exact 300-byte and 500-byte binary payloads in both directions with zero
   failures. This is host-JVM evidence, not Android runtime or external-bind proof.
-- termlib: run 51346841435 built the host JNI library and executed
-  `:lib:testDebugUnitTest` filtered to `PipelineThreadingTest` successfully using the
-  Google Maven Central mirror. Read-only source review verified that published
-  `org.connectbot:termlib:0.4.0` is source-identical to reviewed pin `fd428c04` for
-  `lib/src` and includes x86_64 JNI, Compose rendering, special keys, bracketed paste,
-  resize, and a fixed 1000-line scrollback. It is not integrated yet; resolved AAR/APK
-  contents and emulator ABI/JNI, resize, keys, paste, and scrollback remain unverified.
+- termlib: `org.connectbot:termlib:0.4.0` is the integrated Maven dependency;
+  read-only source review verified it is source-identical to reviewed pin
+  `fd428c04` for `lib/src`. Emulator evidence `emu-run.WzgWRnmr` proves the x86_64
+  JNI load, real VT rendering, byte-exact special keys, bracketed paste, resize
+  rows/columns/pixel ordering (also end to end against a remote PTY), and the fixed
+  1000-line scrollback cap. Scrollback is fixed upstream at 1000 lines;
 - `ci/maven-central-mirror.init.gradle` avoids the Maven Central HTTP 429 seen in run
   51345461677.
 

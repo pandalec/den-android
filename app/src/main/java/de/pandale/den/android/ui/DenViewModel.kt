@@ -22,11 +22,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.connectbot.terminal.TerminalDimensions
+import org.connectbot.terminal.TerminalEmulator
 
 private const val LEG_BUFFER_BYTES = 256 * 1024
 private const val PREVIEW_BYTES = 16 * 1024
 
 class DenViewModel(
+    private val terminalFactory: DenTerminalFactory = TermlibTerminalFactory(),
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
         CbsshWorkspaceTransport.connect(it)
     },
@@ -35,6 +38,11 @@ class DenViewModel(
     private val operationMutex = Mutex()
     private val lifecycleLock = Any()
     private val buffers = LegOutputBuffers(LEG_BUFFER_BYTES)
+    private val terminals = DenTerminalRegistry(
+        terminalFactory,
+        ::onTerminalKeyboardInput,
+        ::onTerminalResize,
+    )
     private val mutableState = MutableStateFlow(DenUiState())
 
     val state: StateFlow<DenUiState> = mutableState
@@ -62,9 +70,27 @@ class DenViewModel(
         object : DenClientSessionListener {
             private fun isStale(): Boolean = cleared || generation != activeGeneration
 
+            override fun onLegsReady(state: ControllerState) {
+                if (isStale()) {
+                    return
+                }
+                terminals.sync(state.legs)
+            }
+
             override fun onLegOutput(session: String, data: ByteArray) {
                 if (isStale()) {
                     return
+                }
+                try {
+                    if (!terminals.append(session, data)) {
+                        mutableState.update {
+                            it.copy(errorText = "Terminal leg is not ready: $session")
+                        }
+                    }
+                } catch (error: Exception) {
+                    mutableState.update {
+                        it.copy(errorText = "Terminal output failed for $session: ${error.describe()}")
+                    }
                 }
                 buffers.append(session, data)
                 val current = mutableState.value
@@ -166,6 +192,19 @@ class DenViewModel(
 
     fun onInputLineChange(value: String) {
         mutableState.update { it.copy(inputLine = value) }
+    }
+
+    fun terminalFor(session: String?): TerminalEmulator? {
+        return session?.let(terminals::terminal)
+    }
+
+    fun pasteTerminalInput(session: String?, text: String) {
+        if (session == null || text.isEmpty()) {
+            return
+        }
+        if (!terminals.paste(session, text)) {
+            mutableState.update { it.copy(errorText = "Terminal leg is not ready: $session") }
+        }
     }
 
     fun connect() {
@@ -301,6 +340,7 @@ class DenViewModel(
                         connectError = "Takeover failed: ${error.describe()}",
                     )
                 }
+                terminals.clear()
             }
         }
     }
@@ -400,6 +440,7 @@ class DenViewModel(
                             connectError = "Reconnect failed and the session closed: ${error.describe()}",
                         )
                     }
+                    terminals.clear()
                 } else {
                     mutableState.update {
                         it.copy(errorText = "Reconnect failed: ${error.describe()}")
@@ -472,6 +513,47 @@ class DenViewModel(
                 inputLine = "",
             )
         }
+        terminals.clear()
+    }
+
+    private fun onTerminalKeyboardInput(sessionName: String, data: ByteArray) {
+        scope.launch {
+            val current = session ?: return@launch
+            try {
+                current.writeInput(sessionName, data)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (session === current) {
+                    mutableState.update {
+                        it.copy(errorText = "Terminal input failed for $sessionName: ${error.describe()}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onTerminalResize(sessionName: String, dimensions: TerminalDimensions) {
+        scope.launch {
+            val current = session ?: return@launch
+            try {
+                current.resize(
+                    sessionName,
+                    dimensions.columns,
+                    dimensions.rows,
+                    dimensions.widthPixels,
+                    dimensions.heightPixels,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (session === current) {
+                    mutableState.update {
+                        it.copy(errorText = "Terminal resize failed for $sessionName: ${error.describe()}")
+                    }
+                }
+            }
+        }
     }
 
     private fun updateForm(
@@ -504,6 +586,7 @@ class DenViewModel(
     }
 
     private fun DenUiState.withAttached(attached: ControllerState): DenUiState {
+        terminals.sync(attached.legs)
         val selected = attached.selected.identity.name
         currentRoutePath = attached.route.path
         return copy(
@@ -541,6 +624,7 @@ class DenViewModel(
             existing
         }
         currentRoutePath = null
+        terminals.clear()
         if (current == null) {
             scope.cancel()
         } else {

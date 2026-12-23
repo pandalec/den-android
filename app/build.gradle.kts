@@ -39,6 +39,7 @@ kotlin {
 dependencies {
     implementation(project(":core"))
     implementation(libs.cbssh.sshlib)
+    implementation(libs.termlib)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

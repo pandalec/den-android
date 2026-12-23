@@ -1,5 +1,6 @@
 package de.pandale.den.android.ui
 
+import android.content.ClipboardManager
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,11 +26,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import de.pandale.den.android.R
+import org.connectbot.terminal.Terminal
 
 @Composable
 fun DenScreen(viewModel: DenViewModel) {
@@ -260,25 +263,48 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
         if (state.busy) {
             Text(stringResource(R.string.busy))
         }
-        Text(
-            text = stringResource(R.string.output_preview_label),
-            style = MaterialTheme.typography.bodySmall,
-        )
-        val scrollState = rememberScrollState()
-        LaunchedEffect(state.outputText) {
-            scrollState.scrollTo(scrollState.maxValue)
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState),
-        ) {
+        val terminal = viewModel.terminalFor(state.selectedTab)
+        if (terminal != null) {
+            val context = LocalContext.current
+            Terminal(
+                terminalEmulator = terminal,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                keyboardEnabled = true,
+                showSoftKeyboard = true,
+                onPasteRequest = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    val clip = clipboard.primaryClip
+                    val text = if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0).coerceToText(context).toString()
+                    } else {
+                        ""
+                    }
+                    viewModel.pasteTerminalInput(state.selectedTab, text)
+                },
+            )
+        } else {
             Text(
-                text = state.outputText,
-                fontFamily = FontFamily.Monospace,
+                text = stringResource(R.string.output_preview_label),
                 style = MaterialTheme.typography.bodySmall,
             )
+            val scrollState = rememberScrollState()
+            LaunchedEffect(state.outputText) {
+                scrollState.scrollTo(scrollState.maxValue)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+            ) {
+                Text(
+                    text = state.outputText,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(

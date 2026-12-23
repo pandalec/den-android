@@ -272,8 +272,16 @@ private class RecordingListener : DenClientSessionListener {
     val legClosedEvents = Channel<Pair<String, Throwable>>(Channel.UNLIMITED)
     val stateChanged = Collections.synchronizedList(mutableListOf<ControllerState>())
     val stateChangedEvents = Channel<ControllerState>(Channel.UNLIMITED)
+    val legsReady = Collections.synchronizedList(mutableListOf<ControllerState>())
+    val terminalEvents = Collections.synchronizedList(mutableListOf<String>())
+
+    override fun onLegsReady(state: ControllerState) {
+        legsReady += state
+        terminalEvents += "ready"
+    }
 
     override fun onLegOutput(session: String, data: ByteArray) {
+        terminalEvents += "output:$session"
         outputs.trySend(session to data)
     }
 
@@ -569,6 +577,9 @@ class DenClientSessionTest {
             mapOf(ROOT.name to 0, ALPHA.name to 1, EDITOR.name to 2),
             byName,
         )
+        assertEquals(1, listener.legsReady.size)
+        assertEquals("ready", listener.terminalEvents.first())
+        assertTrue(listener.terminalEvents.drop(1).all { event -> event.startsWith("output:") })
     }
 
     @Test
@@ -600,6 +611,37 @@ class DenClientSessionTest {
         assertEquals(listOf(100, 40, 800, 600), editor.resizes.single())
         assertTrue(root.inputs.isEmpty())
         assertTrue(root.resizes.isEmpty())
+    }
+
+    @Test
+    fun namedInputAndResizeStayOnTargetAcrossSelectionChanges() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        session.takeover(WORKSPACE, session.createRoute())
+        val alpha = transport.legs.single { it.identity == ALPHA }
+        val editor = transport.legs.single { it.identity == EDITOR }
+
+        session.writeInput(EDITOR.name, byteArrayOf(3))
+        assertTrue(session.resize(EDITOR.name, 100, 40, 800, 600))
+        session.select(ALPHA.name)
+        session.writeInput(EDITOR.name, byteArrayOf(4))
+        assertTrue(session.resize(EDITOR.name, 120, 50, 900, 700))
+
+        assertTrue(alpha.inputs.isEmpty())
+        assertTrue(alpha.resizes.isEmpty())
+        assertEquals(2, editor.inputs.size)
+        assertTrue(editor.inputs[0].contentEquals(byteArrayOf(3)))
+        assertTrue(editor.inputs[1].contentEquals(byteArrayOf(4)))
+        assertEquals(
+            listOf(
+                listOf(100, 40, 800, 600),
+                listOf(120, 50, 900, 700),
+            ),
+            editor.resizes,
+        )
+        expectIllegalArgument { session.writeInput("workspace-one:ghost", byteArrayOf(5)) }
+        expectIllegalArgument { session.resize("workspace-one:ghost", 1, 1, 1, 1) }
+        session.detach()
     }
 
     @Test
@@ -1062,6 +1104,10 @@ class DenClientSessionTest {
             setOf(ROOT.name, ALPHA.name, EDITOR.name),
             received.map { it.first }.toSet(),
         )
+        assertEquals(2, listener.legsReady.size)
+        assertEquals(ROUTE_TWO, listener.legsReady.last().route)
+        assertEquals(listOf("ready", "ready"), listener.terminalEvents.take(2))
+        assertTrue(listener.terminalEvents.drop(2).all { event -> event.startsWith("output:") })
         assertTrue(listener.routeClosed.isEmpty())
         assertTrue(listener.legClosed.isEmpty())
     }
@@ -1859,6 +1905,11 @@ class DenClientSessionTest {
             val output = listener.outputs.receive()
             assertEquals(LATE.name, output.first)
             assertTrue(output.second.contentEquals(byteArrayOf(7, 8, 9)))
+            assertEquals(2, listener.legsReady.size)
+            assertEquals(
+                listOf("ready", "output:${LATE.name}"),
+                listener.terminalEvents.takeLast(2),
+            )
         }
         assertEquals(1, listener.stateChanged.size)
 

@@ -27,6 +27,7 @@ import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
 import java.io.File
+import org.connectbot.terminal.TerminalEmulator
 import java.util.Properties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -41,6 +42,8 @@ import org.junit.runner.RunWith
 
 private const val CONFIG_FILE_NAME = "den-e2e.properties"
 private const val EVIDENCE_DIR_NAME = "den-e2e-evidence"
+// Value mirrors VTERM_KEY_ENTER in libvterm vterm_keycodes.h; a wrong value dispatches the wrong key.
+private const val KEY_ENTER = 1
 
 @RunWith(AndroidJUnit4::class)
 class DenEmulatorAcceptanceTest {
@@ -202,6 +205,59 @@ class DenEmulatorAcceptanceTest {
         }
     }
 
+    @Test
+    fun terminalKeysPasteAndResizeReachRemoteShell() {
+        val workspace = "android-emulator-term"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(workspace, attached.selectedTab)
+
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+
+            typeText(emulator, "echo KEY_OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("KEY_OK") }
+
+            viewModel.pasteTerminalInput(workspace, "echo PASTE_OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("PASTE_OK") }
+            captureScreenshot("shot-terminal-input.png")
+
+            emulator.resize(33, 101)
+            val deadline = System.currentTimeMillis() + 30_000
+            var resized = false
+            while (System.currentTimeMillis() < deadline && !resized) {
+                viewModel.onInputLineChange("stty size")
+                viewModel.sendInput()
+                Thread.sleep(1500)
+                resized = viewModel.state.value.outputText.contains("33 101")
+            }
+            assertTrue("remote pty never reported 33 101", resized)
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    private fun typeText(emulator: TerminalEmulator, text: String) {
+        for (character in text) {
+            emulator.dispatchCharacter(0, character.code)
+        }
+    }
+
     private fun driveConnect(hostKey: String) {
         val target = viewModel
         target.onHostChange(config.host)
@@ -330,6 +386,12 @@ class DenEmulatorAcceptanceTest {
                 ),
             ).requireSuccess()
         }
+    }
+
+    private suspend fun createShellWorkspace(transport: FixtureTransport, workspace: String) {
+        transport.exec(ShellQuote.command(listOf("zmx", "kill", workspace, "--force")))
+        transport.exec(ShellQuote.command(listOf("zmx", "run", workspace, "-d", "sh"))).requireSuccess()
+        transport.exec(ShellQuote.command(listOf("zmx", "set", workspace, "kind=workspace"))).requireSuccess()
     }
 
     private suspend fun cleanupWorkspace(transport: FixtureTransport, workspace: String, tabs: List<String>) {

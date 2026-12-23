@@ -9,6 +9,7 @@ coreKtx = "1.19.1"
 lifecycleRuntime = "2.11.1"
 junit = "4.13.2"
 cbssh = "0.6.16"
+termlib = "0.4.0"
 androidxTestRunner = "1.7.0"
 androidxTestExtJunit = "1.3.0"
 androidxTestCore = "1.7.0"
@@ -34,6 +35,7 @@ junit = { module = "junit:junit", version.ref = "junit" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm", version.ref = "kotlinxSerialization" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 cbssh-sshlib = { module = "org.connectbot.sshlib:sshlib", version.ref = "cbssh" }
+termlib = { module = "org.connectbot:termlib", version.ref = "termlib" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

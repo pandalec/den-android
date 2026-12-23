@@ -46,6 +46,8 @@ interface RouteBridgeTransport : WorkspaceTransport {
 }
 
 interface DenClientSessionListener {
+    fun onLegsReady(state: ControllerState) {}
+
     fun onLegOutput(session: String, data: ByteArray) {}
 
     fun onStatus(session: String, status: String) {}
@@ -374,6 +376,7 @@ class DenClientSession internal constructor(
         checkOpen()
         val running = currentRoute ?: throw IllegalStateException("no workspace attached")
         val state = controller.ensureTab(workspace, session)
+        listener.onLegsReady(state)
         startDrainsLocked(running, state)
         state
     }
@@ -399,6 +402,20 @@ class DenClientSession internal constructor(
     ): Boolean = withLock {
         checkOpen()
         selectedLegLocked().resize(widthChars, heightRows, widthPixels, heightPixels)
+    }
+
+    suspend fun resize(
+        session: String,
+        widthChars: Int,
+        heightRows: Int,
+        widthPixels: Int,
+        heightPixels: Int,
+    ): Boolean = withLock {
+        checkOpen()
+        val state = controller.state() ?: throw IllegalStateException("no workspace attached")
+        val leg = state.legs.singleOrNull { leg -> leg.identity.name == session }
+            ?: throw IllegalArgumentException("resize names an unattached session: $session")
+        leg.resize(widthChars, heightRows, widthPixels, heightPixels)
     }
 
     suspend fun reconnect(newTransport: RouteBridgeTransport): ControllerState = withLock {
@@ -619,6 +636,7 @@ class DenClientSession internal constructor(
         if (previousRoute != null && previousRoute !== running) {
             stopRouteLocked(previousRoute)
         }
+        listener.onLegsReady(state)
         startDrainsLocked(running, state)
     }
 
