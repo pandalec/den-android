@@ -42,3 +42,30 @@ private fun longValue(value: JsonElement, key: String): Long {
     return primitive.content.toLongOrNull()
         ?: throw SerializationException("$key is not a number")
 }
+
+internal fun JsonObject.requiredBoolean(key: String): Boolean {
+    val value = get(key) ?: throw SerializationException("missing $key")
+    val primitive = value as? JsonPrimitive
+        ?: throw SerializationException("$key is not a boolean")
+    if (primitive.isString) throw SerializationException("$key is not a boolean")
+    return when (primitive.content) {
+        "true" -> true
+        "false" -> false
+        else -> throw SerializationException("$key is not a boolean")
+    }
+}
+
+internal fun JsonObject.requiredU32(key: String): Long {
+    return u32Value(requiredLong(key), key)
+}
+
+internal fun JsonObject.nullableU32(key: String): Long? {
+    return nullableLong(key)?.let { u32Value(it, key) }
+}
+
+private fun u32Value(value: Long, key: String): Long {
+    if (value < 0 || value > 0xffffffffL) {
+        throw SerializationException("$key is outside u32")
+    }
+    return value
+}
