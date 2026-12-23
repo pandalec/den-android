@@ -76,6 +76,15 @@ class SessionCatalogTest {
     }
 
     @Test
+    fun missingIdentityFieldsAreNotAttachCandidates() {
+        val result = SessionCatalog.realTabs(
+            listOf(tab.copy(created = 0), tab.copy(pid = 0), tab.copy(pid = -1)),
+            setOf(tab.name),
+        )
+        assertEquals(0, result.size)
+    }
+
+    @Test
     fun blankDisplayNameFallsBackToTabName() {
         val result = SessionCatalog.realTabs(listOf(tab.copy(displayName = "")), setOf(tab.name))
         assertEquals("editor", result.single().title)

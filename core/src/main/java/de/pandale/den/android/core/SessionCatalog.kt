@@ -6,13 +6,13 @@ data class SessionRow(
     val displayName: String,
     val workspace: String?,
     val created: Long,
-    val pid: Int,
+    val pid: Long,
 )
 
 data class SessionIdentity(
     val name: String,
     val created: Long,
-    val pid: Int,
+    val pid: Long,
 )
 
 data class TabSession(
@@ -27,7 +27,11 @@ data class TabSession(
 object SessionCatalog {
     fun realTabs(rows: List<SessionRow>, zmxNames: Set<String>): List<TabSession> {
         val candidates = rows.filter {
-            it.kind == "tab" && it.name in zmxNames && !it.workspace.isNullOrBlank()
+            it.kind == "tab" &&
+                it.name in zmxNames &&
+                !it.workspace.isNullOrBlank() &&
+                it.created > 0 &&
+                it.pid > 0
         }
         return candidates.groupBy { it.name }.values.map { matches ->
             val distinct = matches.distinct()

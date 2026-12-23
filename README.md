@@ -5,8 +5,9 @@ of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
 Current status, 2026-12-23: architecture and acceptance contract are being finalized.
-The app scaffold and ten pure core tests exist. No APK, Android SDK installation,
-den change, zmx change, or device test has completed.
+The app scaffold and eleven pure core tests exist, and the GitHub scaffold APK build
+passes. Den implementation is in progress; zmx approval, host SDK installation, and
+device tests remain pending.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
@@ -28,8 +29,9 @@ Verified on the host:
 gradle :core:test --configure-on-demand
 ```
 
-Result: 10 tests, 0 failures. The full APK command below still needs an Android SDK
-and has not run on the host:
+Result: 11 tests, 0 failures. GitHub run 51344279521 also passed the full command
+below and uploaded `den-android-debug` (12,555,060 bytes). The host build has not run
+because SDK terms agreement is still pending:
 
 ```sh
 gradle :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug

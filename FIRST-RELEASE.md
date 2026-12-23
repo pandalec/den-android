@@ -2,8 +2,9 @@
 
 Status: authoritative working scope, 2026-12-23. The recommended host contract is
 defined below, but the small zmx change still needs explicit approval. The app
-scaffold and ten pure core tests exist. No den changes, zmx changes, SDK
-installation, APK build, or device test has completed yet.
+scaffold and eleven pure core tests exist, and the GitHub scaffold APK build passes.
+Den implementation is in progress; host SDK installation and device tests remain
+pending.
 
 ## 1. Observable outcome
 
@@ -72,7 +73,7 @@ Add a small fixed operation rather than changing the meaning of existing attach:
 AttachExisting {
     session: String,
     created: u64,
-    pid: i32,
+    pid: u32,
     route: Option<String>,
     client: Option<String>,
 }
@@ -243,7 +244,8 @@ the app around it:
 ### App tests
 
 - Group den rows by workspace and filter candidates against real zmx names.
-- Preserve name plus `created` and `pid` across reconnect and reject ambiguous rows.
+- Preserve name plus `created` and `pid` across reconnect and reject missing,
+  non-positive, or ambiguous identity rows.
 - Quote every SSH remote command through one hardened construction path with
   hostile-input tests.
 - Own reconnect in one session controller; libraries and views do not start
