@@ -1,0 +1,90 @@
+package de.pandale.den.android.core
+
+import kotlinx.serialization.SerializationException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DenListJsonTest {
+    @Test
+    fun readsFrozenWireFieldsAndIgnoresFutureFields() {
+        val rows = DenListJson.parse(
+            """
+            [
+              {
+                "name": "abcd1234-den:nvim",
+                "kind": "tab",
+                "attached": true,
+                "created": 1,
+                "pid": 1234,
+                "display": "den",
+                "workspace": "abcd1234-den",
+                "screen_alive": true,
+                "future_field": "ignored"
+              },
+              {
+                "name": "abcd1234-den",
+                "kind": "workspace",
+                "attached": false,
+                "created": 1,
+                "display": "den"
+              }
+            ]
+            """.trimIndent(),
+        )
+
+        assertEquals(2, rows.size)
+        assertEquals(
+            SessionRow(
+                name = "abcd1234-den:nvim",
+                kind = "tab",
+                displayName = "den",
+                workspace = "abcd1234-den",
+                created = 1,
+                pid = 1234,
+            ),
+            rows[0],
+        )
+        assertEquals(0, rows[1].pid)
+    }
+
+    @Test
+    fun missingPidIsNotAnAttachCandidate() {
+        val row = DenListJson.parse(
+            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":1,"display":"den","workspace":"abcd1234-den"}]""",
+        ).single()
+
+        assertEquals(0, row.pid)
+        assertTrue(SessionCatalog.realTabs(listOf(row), setOf(row.name)).isEmpty())
+    }
+
+    @Test
+    fun remoteRowsAreNotAttachCandidates() {
+        val row = DenListJson.parse(
+            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":1,"pid":1234,"display":"den","workspace":"abcd1234-den","host":"desktop"}]""",
+        ).single()
+
+        assertEquals("desktop", row.host)
+        assertTrue(SessionCatalog.realTabs(listOf(row), setOf(row.name)).isEmpty())
+    }
+
+    @Test
+    fun incompleteOrMalformedRowsFailClosed() {
+        val inputs = listOf(
+            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"display":"den"}]""",
+            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":1}]""",
+            """[{"name":123,"kind":"tab","attached":true,"created":1,"display":"den"}]""",
+            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":"1","display":"den"}]""",
+            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":1,"pid":"1234","display":"den"}]""",
+            """{"name":"abcd1234-den:nvim"}""",
+            "not json",
+        )
+
+        for (input in inputs) {
+            assertThrows("input: $input", SerializationException::class.java) {
+                DenListJson.parse(input)
+            }
+        }
+    }
+}

@@ -23,7 +23,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
         with:
           gradle-version: "9.9.3"
-      - run: gradle :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+      - run: >-
+          gradle --init-script ci/maven-central-mirror.init.gradle
+          :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          --stacktrace
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: den-android-debug

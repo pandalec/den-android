@@ -7,6 +7,7 @@ data class SessionRow(
     val workspace: String?,
     val created: Long,
     val pid: Long,
+    val host: String? = null,
 )
 
 data class SessionIdentity(
@@ -27,7 +28,8 @@ data class TabSession(
 object SessionCatalog {
     fun realTabs(rows: List<SessionRow>, zmxNames: Set<String>): List<TabSession> {
         val candidates = rows.filter {
-            it.kind == "tab" &&
+            it.host == null &&
+                it.kind == "tab" &&
                 it.name in zmxNames &&
                 !it.workspace.isNullOrBlank() &&
                 it.created > 0 &&
