@@ -270,7 +270,9 @@ behavior remains unproven.
 
 Implementation status: 19 pure core tests pass, covering wire-type list parsing, local
 real-tab identity filtering, and exact query/claim/attach-existing/detach-viewer argv.
-Reconnect ownership, rotation/resize, UI, and device behavior remain unimplemented.
+Full build run 51348709851 passed for `c5e5d6b`; its app test task is NO-SOURCE because
+app tests do not exist yet. Reconnect ownership, rotation/resize, UI, and device
+behavior remain unimplemented.
 
 ### Two-VM integration tests
 

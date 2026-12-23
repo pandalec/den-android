@@ -34,10 +34,10 @@ gradle --init-script ci/maven-central-mirror.init.gradle \
   :core:test --configure-on-demand --rerun-tasks
 ```
 
-Result: 19 tests, 0 failures. The previous full GitHub build, run 51346841392, passed
-the full command below and uploaded `den-android-debug` (12,554,992 bytes); it predates
-this core slice. Runs 51345439560 and 51345461795 also passed. The full host build has
-not run because SDK terms agreement is pending:
+Result: 19 tests, 0 failures. GitHub run 51348709851 passed the full command below for
+commit `c5e5d6b` and uploaded `den-android-debug` (12,686,290 bytes). `:core:test`
+executed; `:app:testDebugUnitTest` currently reports NO-SOURCE because app tests do not
+exist yet. The full host build has not run because SDK terms agreement is pending:
 
 ```sh
 gradle --init-script ci/maven-central-mirror.init.gradle \
