@@ -1,0 +1,9 @@
+settingsEvaluated { settings ->
+    settings.pluginManagement.repositories.clear()
+    settings.pluginManagement.repositories.google()
+    settings.pluginManagement.repositories.maven { setUrl("https://maven-central.storage-download.googleapis.com/maven2") }
+    settings.pluginManagement.repositories.gradlePluginPortal()
+    settings.dependencyResolutionManagement.repositories.clear()
+    settings.dependencyResolutionManagement.repositories.google()
+    settings.dependencyResolutionManagement.repositories.maven { setUrl("https://maven-central.storage-download.googleapis.com/maven2") }
+}
