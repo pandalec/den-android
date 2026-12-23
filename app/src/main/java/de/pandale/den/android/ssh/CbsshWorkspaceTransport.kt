@@ -250,27 +250,35 @@ class CbsshRouteBridge internal constructor(
                 recordFailure(error)
             } finally {
                 finished.set(true)
-                closeQuietly(hostOutput)
                 closeQuietly(hostInput)
             }
         }
     }
 
     suspend fun awaitExit(): Int {
-        failure.get()?.let {
-            throw SshTransportException("SSH route bridge failed: ${it.message}", it)
-        }
-        return when (val exit = session.exitInfo.await()) {
+        if (closed.get()) throw SshTransportException("SSH route bridge is closed")
+        val exit = session.exitInfo.await()
+        return when (exit) {
             is SessionExit.Status -> {
                 if (exit.code !in 0L..255L) {
                     throw SshTransportException("SSH route bridge returned invalid exit status ${exit.code}")
                 }
                 exit.code.toInt()
             }
-            is SessionExit.Signal -> throw SshTransportException(
-                "SSH route bridge terminated by signal ${exit.signalName}",
-            )
-            null -> throw SshTransportException("SSH route bridge exited without a status")
+            is SessionExit.Signal -> {
+                val cause = failure.get()
+                if (cause != null) {
+                    throw SshTransportException("SSH route bridge failed: ${cause.message}", cause)
+                }
+                throw SshTransportException("SSH route bridge terminated by signal ${exit.signalName}")
+            }
+            null -> {
+                val cause = failure.get()
+                if (cause != null) {
+                    throw SshTransportException("SSH route bridge failed: ${cause.message}", cause)
+                }
+                throw SshTransportException("SSH route bridge exited without a status")
+            }
         }
     }
 

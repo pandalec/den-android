@@ -5,6 +5,7 @@ import de.pandale.den.android.core.DenCommand
 import de.pandale.den.android.core.Frame
 import de.pandale.den.android.core.FrameType
 import de.pandale.den.android.core.RouteBridgeCodec
+import de.pandale.den.android.core.RouteClientEndpoint
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
 import de.pandale.den.android.core.ViewerRoute
@@ -18,12 +19,18 @@ import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.connectbot.sshlib.PortForwarder
 import org.connectbot.sshlib.PublicKey
 import org.junit.Assert.assertEquals
@@ -356,6 +363,118 @@ class CbsshIntegrationTest {
                 assertTrue(active.stderrText().isEmpty())
             }
         } finally {
+            bridge?.close()
+            try {
+                transport.exec(ShellQuote.command(listOf("rm", "-f", route.path)))
+            } catch (_: Throwable) {
+            }
+            transport.close()
+        }
+    }
+
+    @Test
+    fun routeBridgeRemoteExitDrainsTailAndReturnsStatus() = runBlocking {
+        val transport = connect()
+        var bridge: CbsshRouteBridge? = null
+        try {
+            val active = transport.routeBridge(
+                ShellQuote.command(
+                    listOf(
+                        "python3",
+                        "-c",
+                        "import sys; " +
+                            "sys.stdout.buffer.write(bytes((i*31+7)%256 for i in range(3000000))); " +
+                            "sys.stdout.buffer.flush(); " +
+                            "sys.stderr.buffer.write(b'E'*32768); sys.stderr.buffer.flush(); " +
+                            "sys.exit(7)",
+                    ),
+                ),
+            )
+            bridge = active
+            withTimeout(30_000) {
+                val received = async {
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    delay(100)
+                    while (true) {
+                        val count = routeIo { active.input.read(buffer) }
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        delay(2)
+                    }
+                    output.toByteArray()
+                }
+                val status = async { active.awaitExit() }
+                assertEquals(7, status.await())
+                val expected = ByteArray(3_000_000) { index -> (index * 31 + 7).toByte() }
+                val actual = received.await()
+                assertEquals(expected.size, actual.size)
+                assertTrue(expected.contentEquals(actual))
+                val stderr = active.stderrText()
+                assertEquals(16 * 1024, stderr.toByteArray().size)
+                assertTrue(stderr.all { it == 'E' })
+            }
+        } finally {
+            bridge?.close()
+            transport.close()
+        }
+    }
+
+    @Test
+    fun routeClientEndpointHandlesRealDenRequestAndCleanEof() = runBlocking {
+        val transport = connect()
+        val route = ViewerRoute(
+            "${required("DEN_SSH_TEST_RUNTIME")}/android-endpoint-${System.nanoTime()}.sock",
+            "android-test",
+        )
+        var bridge: CbsshRouteBridge? = null
+        val seen = CompletableDeferred<JsonObject>()
+        val endpoint = RouteClientEndpoint { request ->
+            seen.complete(request)
+            buildJsonObject { put("ok", buildJsonObject {}) }
+        }
+        try {
+            val active = transport.routeBridge(routeCommandPrefix() + DenCommand.routeBridge(route))
+            bridge = active
+            withTimeout(30_000) {
+                val running = async { endpoint.run(active.input, active.output) }
+                val script = """
+                    import socket,sys
+                    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    s.settimeout(10)
+                    s.connect(sys.argv[1])
+                    s.sendall(b'{"op":"close","workspace":"android-contract-one"}\n')
+                    s.shutdown(socket.SHUT_WR)
+                    r=bytearray()
+                    while True:
+                        c=s.recv(65536)
+                        if not c: break
+                        r.extend(c)
+                    sys.stdout.buffer.write(r)
+                    sys.stdout.buffer.flush()
+                    s.close()
+                """.trimIndent()
+                val client = async {
+                    transport.exec(ShellQuote.command(listOf("python3", "-c", script, route.path)))
+                }
+                val result = client.await()
+                assertEquals(0, result.exitCode)
+                assertEquals("{\"ok\":{}}", result.stdout.trim())
+                assertTrue(result.stderr.isEmpty())
+                val request = seen.await()
+                assertEquals("close", (request.getValue("op") as JsonPrimitive).content)
+                assertEquals(
+                    "android-contract-one",
+                    (request.getValue("workspace") as JsonPrimitive).content,
+                )
+
+                active.output.close()
+                running.await()
+                assertEquals(0, active.awaitExit())
+                assertTrue(active.stderrText().isEmpty())
+            }
+        } finally {
+            endpoint.close()
             bridge?.close()
             try {
                 transport.exec(ShellQuote.command(listOf("rm", "-f", route.path)))
