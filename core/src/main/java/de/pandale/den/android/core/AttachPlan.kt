@@ -1,5 +1,10 @@
 package de.pandale.den.android.core
 
+data class RenderTab(
+    val identity: SessionIdentity,
+    val title: String,
+)
+
 data class WorkspaceAttach(
     val workspace: String,
     val root: SessionIdentity?,
@@ -7,6 +12,20 @@ data class WorkspaceAttach(
 ) {
     val legs: List<SessionIdentity>
         get() = listOfNotNull(root) + tabs.map { it.identity }
+
+    val renderTabs: List<RenderTab>
+        get() = listOfNotNull(root?.let { RenderTab(it, workspace) }) +
+            tabs.map { RenderTab(it.identity, it.title) }
+
+    fun selected(session: String? = null): RenderTab {
+        if (session != null) {
+            SessionName.requireValid(session)
+            return renderTabs.singleOrNull { it.identity.name == session }
+                ?: throw IllegalArgumentException("unknown workspace leg")
+        }
+        return tabs.firstOrNull()?.let { RenderTab(it.identity, it.title) }
+            ?: RenderTab(checkNotNull(root) { "workspace has no real sessions" }, workspace)
+    }
 }
 
 object AttachPlan {

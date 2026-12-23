@@ -12,6 +12,11 @@ object DenCommand {
         return ShellQuote.command(listOf("den", "claim", workspace))
     }
 
+    fun focus(workspace: String): String {
+        SessionName.requireValid(workspace)
+        return ShellQuote.command(listOf("den", "focus", workspace))
+    }
+
     fun attachExisting(identity: SessionIdentity, route: ViewerRoute): String {
         SessionName.requireValid(identity.name)
         require(identity.created > 0) { "created must be positive" }

@@ -3,7 +3,7 @@
 Status: authoritative working scope, 2026-12-23. Den pid listing and
 attach-existing/detach-viewer daemon operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. The app scaffold and 38 pure core tests pass, and repeated GitHub scaffold
+coverage. The app scaffold and 41 pure core tests pass, and repeated GitHub scaffold
 APK builds pass. Host CLI is implemented with the accepted den-only race; no zmx
 changes are planned. The headless den-d VM runs host builds and verifies the APK label
 `Den`. Android runtime spikes, app transport/controller/UI, and device tests remain
@@ -124,7 +124,7 @@ The internal host CLI `attach-existing <session> <created> <pid>` and
 The Kotlin core now enumerates root-only and tab-only workspaces and requires a
 validated `ViewerRoute` for attach and detach commands. Attach commands set the exact
 `DEN_ROUTE` and `DEN_CLIENT` environment through `env`; detach uses the same route
-value. Den-d evidence `run.PWcOLl` records 38 passing core tests, lint, APK assembly,
+value. Den-d evidence `run.m06kPF` records 41 passing core tests, lint, APK assembly,
 and `aapt2` verification of package `de.pandale.den.android` and label `Den`.
 
 ### 4.2 Accepted den-only handoff race
@@ -176,6 +176,11 @@ Use the existing claim, attach, route, and ClaimBack path with this sequence:
    last-opener-owns failover may return the workspace to the host on a later
    command. Test and document that behavior rather than adding persistent new
    ownership state.
+
+`WorkspaceAttach.renderTabs` keeps the real root first for attach order. Selection
+defaults to the first real member tab and falls back to the root only when no member
+exists. Selecting another render tab changes only the app-local identity; it does not
+run host focus. `DenCommand.focus` is reserved for explicit ClaimBack compensation.
 
 Do not attach the same zmx session in two Android windows in the first release.
 zmx output is shared, user input can take leadership, and the leader controls the

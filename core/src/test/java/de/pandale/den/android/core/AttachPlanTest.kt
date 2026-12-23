@@ -108,6 +108,42 @@ class AttachPlanTest {
     }
 
     @Test
+    fun selectionDefaultsToMemberAndSwitchesByIdentity() {
+        val plan = AttachPlan.forWorkspace(
+            listOf(root, tab, alpha),
+            setOf(root.name, tab.name, alpha.name),
+            root.name,
+        )
+
+        assertEquals(
+            listOf(root.name, alpha.name, tab.name),
+            plan.renderTabs.map { it.identity.name },
+        )
+        assertEquals(alpha.name, plan.selected().identity.name)
+        assertEquals("alpha", plan.selected().title)
+        assertEquals(tab.name, plan.selected(tab.name).identity.name)
+    }
+
+    @Test
+    fun selectionSupportsRootOnlyAndTabOnlyWorkspaces() {
+        val rootOnly = AttachPlan.forWorkspace(listOf(root), setOf(root.name), root.name)
+        val tabOnly = AttachPlan.forWorkspace(listOf(tab), setOf(tab.name), root.name)
+
+        assertEquals(root.name, rootOnly.selected().identity.name)
+        assertEquals(tab.name, tabOnly.selected().identity.name)
+    }
+
+    @Test
+    fun selectionRejectsUnknownAndInvalidLegs() {
+        val plan = AttachPlan.forWorkspace(listOf(root, tab), setOf(root.name, tab.name), root.name)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            plan.selected("workspace-one:missing")
+        }
+        assertThrows(IllegalArgumentException::class.java) { plan.selected("bad name") }
+    }
+
+    @Test
     fun reconnectRequiresExactLegIdentities() {
         val rows = listOf(root, tab)
         val names = setOf(root.name, tab.name)

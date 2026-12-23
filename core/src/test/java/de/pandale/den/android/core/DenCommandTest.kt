@@ -18,6 +18,7 @@ class DenCommandTest {
         assertEquals("'den' 'ping' '--json'", DenCommand.ping())
         assertEquals("'zmx' 'list' '--short'", DenCommand.zmxList())
         assertEquals("'den' 'claim' 'workspace-one'", DenCommand.claim("workspace-one"))
+        assertEquals("'den' 'focus' 'workspace-one'", DenCommand.focus("workspace-one"))
         assertEquals(
             "'env' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
                 "'den' 'attach-existing' 'workspace-one:editor' '42' '1234'",
@@ -64,6 +65,7 @@ class DenCommandTest {
 
         for (name in invalid) {
             assertThrows(IllegalArgumentException::class.java) { DenCommand.claim(name) }
+            assertThrows(IllegalArgumentException::class.java) { DenCommand.focus(name) }
             assertThrows(IllegalArgumentException::class.java) {
                 attach(identity.copy(name = name))
             }
