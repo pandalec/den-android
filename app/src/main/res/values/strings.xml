@@ -1,5 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Den</string>
-    <string name="first_release_status">Existing-workspace client scaffold. Connect flow not implemented yet.</string>
+    <string name="connect_title">Connect to a den host</string>
+    <string name="connect_handoff_notice">Identity is checked before attach. A session that disappears during the zmx handoff can still be replaced; this is not full identity protection.</string>
+    <string name="connect_host">Host (private LAN IPv4)</string>
+    <string name="connect_port">Port</string>
+    <string name="connect_username">Username</string>
+    <string name="connect_private_key">OpenSSH private key</string>
+    <string name="connect_host_key">Pinned OpenSSH host key</string>
+    <string name="connect_passphrase">Passphrase (optional)</string>
+    <string name="connect_button">Connect</string>
+    <string name="error_required">Required</string>
+    <string name="error_invalid_host">Host must be a private IPv4 LAN address</string>
+    <string name="error_invalid_port">Port must be a number from 1 to 65535</string>
+    <string name="error_invalid_host_key">Host key must be one valid OpenSSH public key line</string>
+    <string name="workspaces_title">Existing workspaces</string>
+    <string name="workspaces_empty">No existing workspaces on this host.</string>
+    <string name="workspaces_tabs">Tabs: %1$s</string>
+    <string name="workspace_takeover">Takeover</string>
+    <string name="workspaces_refresh">Refresh</string>
+    <string name="workspaces_disconnect">Disconnect</string>
+    <string name="attached_title">Attached: %1$s</string>
+    <string name="attached_count">Attached legs: %1$d</string>
+    <string name="attached_detach">Detach</string>
+    <string name="attached_reconnect">Reconnect</string>
+    <string name="attached_status">Status: %1$s</string>
+    <string name="attached_notify">Notify: %1$s</string>
+    <string name="attached_error">Error: %1$s</string>
+    <string name="clipboard_notice">Clipboard event received (%1$s); not installed on the Android clipboard.</string>
+    <string name="close_requested_notice">Host requested close for %1$s; detached locally.</string>
+    <string name="output_preview_label">Raw output preview (interim; not a finished VT terminal)</string>
+    <string name="input_label">Input line</string>
+    <string name="input_send">Send</string>
+    <string name="busy">Working...</string>
 </resources>

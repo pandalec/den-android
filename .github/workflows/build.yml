@@ -25,10 +25,12 @@ jobs:
           gradle-version: "9.9.3"
       - run: >-
           gradle --init-script ci/maven-central-mirror.init.gradle
-          :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
           --stacktrace
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: den-android-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           retention-days: 7

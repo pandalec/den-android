@@ -163,6 +163,56 @@ class WorkspaceController(
         next
     }
 
+    suspend fun ensureTab(workspace: String, session: String): ControllerState = withLock {
+        check(!closed) { "controller is closed; create a new controller for a new transport" }
+        val previous = currentPlan ?: throw IllegalStateException("no workspace attached")
+        check(workspace == previous.workspace) { "workspace does not match the attached plan" }
+        SessionName.requireValid(session)
+        val previousState = stateLocked()
+        val route = checkNotNull(currentRoute)
+        val snapshot = readSnapshot(requireAttachReady = true)
+        val fresh = AttachPlan.forWorkspace(snapshot.rows, snapshot.zmxNames, workspace)
+        val freshIdentities = fresh.legs.associateBy { it.name }
+        for (identity in previous.legs) {
+            require(freshIdentities[identity.name] == identity) { "workspace identity changed" }
+        }
+        require(freshIdentities.containsKey(session)) { "unknown workspace leg" }
+        val previousNames = previous.legs.mapTo(HashSet()) { it.name }
+        val missing = fresh.legs.filter { it.name !in previousNames }
+        val addedLegs = mutableListOf<AttachLeg>()
+        val attemptedNew = mutableListOf<SessionIdentity>()
+        try {
+            for (identity in missing) {
+                attemptedNew += identity
+                addedLegs += transport.attach(DenCommand.attachExisting(identity, route), identity)
+            }
+        } catch (error: Throwable) {
+            withContext(NonCancellable) {
+                for (leg in addedLegs.asReversed()) {
+                    try {
+                        leg.close()
+                    } catch (closeError: Throwable) {
+                        suppress(error, closeError)
+                    }
+                }
+                for (identity in attemptedNew.asReversed()) {
+                    try {
+                        transport.exec(DenCommand.detachViewer(identity.name, route)).requireSuccess()
+                    } catch (cleanupError: Throwable) {
+                        suppress(error, cleanupError)
+                    }
+                }
+            }
+            throw error
+        }
+        val attached = (previousState.legs + addedLegs).associateBy { it.identity }
+        legs = fresh.legs.map { identity -> checkNotNull(attached[identity]) }
+        attempted = fresh.legs
+        currentPlan = fresh
+        currentSelection = fresh.selected(session)
+        stateLocked()
+    }
+
     suspend fun state(): ControllerState? = withLock {
         val plan = currentPlan
         if (plan == null) {

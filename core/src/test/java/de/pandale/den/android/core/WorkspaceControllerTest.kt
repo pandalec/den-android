@@ -16,6 +16,7 @@ private const val WORKSPACE = "workspace-one"
 private val ROOT = SessionIdentity(WORKSPACE, 40, 1000)
 private val ALPHA = SessionIdentity("workspace-one:alpha", 41, 1200)
 private val EDITOR = SessionIdentity("workspace-one:editor", 42, 1234)
+private val LATE = SessionIdentity("workspace-one:late", 44, 1400)
 private val TAB_TWO = SessionIdentity("workspace-two:editor", 43, 1300)
 private val ROUTE = ViewerRoute("/run/user/1000/den/android-one.sock", "android-1")
 private val ROUTE_TWO = ViewerRoute("/run/user/1000/den/android-two.sock", "android-1")
@@ -64,8 +65,8 @@ private class FakeLeg(
 
 private class FakeTransport(
     var pingText: String = PING,
-    private val rowsText: String = ROWS,
-    private val zmxText: String = ZMX,
+    var rowsText: String = ROWS,
+    var zmxText: String = ZMX,
 ) : WorkspaceTransport {
     val events = mutableListOf<String>()
     val execCommands = mutableListOf<String>()
@@ -106,6 +107,12 @@ private class FakeTransport(
         closeCount += 1
         events += "transport-close"
     }
+}
+
+private fun addLateTab(transport: FakeTransport) {
+    val row = """{"name":"workspace-one:late","kind":"tab","display":"late","workspace":"workspace-one","created":44,"pid":1400}"""
+    transport.rowsText = ROWS.trimEnd().dropLast(1) + ",\n  $row\n]"
+    transport.zmxText = ZMX + LATE.name + "\n"
 }
 
 class WorkspaceControllerTest {
@@ -412,6 +419,94 @@ class WorkspaceControllerTest {
             assertTrue(fresh.execCommands.isEmpty())
             assertTrue(old.legs.all { !it.closed })
         }
+    }
+
+    @Test
+    fun ensureTabAttachesVerifiedNewLegAndRefreshesExistingSelection() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        addLateTab(transport)
+        transport.events.clear()
+        transport.execCommands.clear()
+
+        val state = controller.ensureTab(WORKSPACE, LATE.name)
+
+        assertEquals(LATE.name, state.selected.identity.name)
+        assertEquals(4, state.attachedCount)
+        assertEquals(listOf(ROOT, ALPHA, EDITOR, LATE), state.plan.legs)
+        assertEquals(LATE, transport.attachIdentities.last())
+        assertEquals(DenCommand.attachExisting(LATE, ROUTE), transport.attachCommands.last())
+        assertEquals(0, transport.execCommands.count { it == DenCommand.claim(WORKSPACE) })
+        assertEquals(0, transport.closeCount)
+        assertTrue(transport.legs.take(3).all { !it.closed })
+
+        val attachCount = transport.attachIdentities.size
+        val refreshed = controller.ensureTab(WORKSPACE, LATE.name)
+
+        assertEquals(LATE.name, refreshed.selected.identity.name)
+        assertEquals(attachCount, transport.attachIdentities.size)
+        assertEquals(4, refreshed.attachedCount)
+    }
+
+    @Test
+    fun ensureTabRejectsStaleAndMissingIdentitiesWithoutMutation() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        addLateTab(transport)
+        transport.rowsText = transport.rowsText.replace("\"pid\":1234", "\"pid\":9999")
+
+        val stale = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { controller.ensureTab(WORKSPACE, LATE.name) }
+        }
+
+        assertTrue(stale.message.orEmpty().contains("identity changed"))
+        assertEquals(3, controller.state()?.attachedCount)
+        assertEquals(3, transport.attachIdentities.size)
+        assertEquals(0, transport.closeCount)
+        assertTrue(transport.legs.all { !it.closed })
+
+        transport.rowsText = ROWS
+        transport.zmxText = ZMX
+        val missing = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { controller.ensureTab(WORKSPACE, LATE.name) }
+        }
+
+        assertTrue(missing.message.orEmpty().contains("unknown workspace leg"))
+        assertEquals(3, controller.state()?.attachedCount)
+        assertEquals(3, transport.attachIdentities.size)
+        assertEquals(0, transport.closeCount)
+    }
+
+    @Test
+    fun ensureTabAttachFailureCleansOnlyNewRouteAndPreservesAttachment() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        addLateTab(transport)
+        transport.failAttach = LATE.name
+        transport.events.clear()
+        transport.execCommands.clear()
+
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { controller.ensureTab(WORKSPACE, LATE.name) }
+        }
+
+        assertEquals("attach failure", error.message)
+        assertEquals(
+            listOf("attach:${LATE.name}", "exec:${DenCommand.detachViewer(LATE.name, ROUTE)}"),
+            transport.events.takeLast(2),
+        )
+        assertEquals(3, controller.state()?.attachedCount)
+        assertEquals(ALPHA.name, controller.state()?.selected?.identity?.name)
+        assertTrue(transport.legs.take(3).all { !it.closed })
+        assertEquals(0, transport.closeCount)
+        assertEquals(0, transport.execCommands.count { it == DenCommand.claim(WORKSPACE) })
+
+        controller.detach()
+
+        assertEquals(1, transport.execCommands.count { it == DenCommand.detachViewer(LATE.name, ROUTE) })
     }
 
     @Test

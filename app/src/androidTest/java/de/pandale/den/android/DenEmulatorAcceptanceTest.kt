@@ -1,0 +1,429 @@
+package de.pandale.den.android
+
+import android.graphics.Bitmap
+import android.util.Base64
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import de.pandale.den.android.core.AttachLeg
+import de.pandale.den.android.core.CommandResult
+import de.pandale.den.android.core.DenCommand
+import de.pandale.den.android.core.SessionIdentity
+import de.pandale.den.android.core.ShellQuote
+import de.pandale.den.android.core.WorkspaceAttach
+import de.pandale.den.android.core.WorkspaceController
+import de.pandale.den.android.core.WorkspaceTransport
+import de.pandale.den.android.core.ZmxList
+import de.pandale.den.android.ssh.CbsshWorkspaceTransport
+import de.pandale.den.android.ssh.DenSshConfig
+import de.pandale.den.android.ssh.OpenSshPublicKey
+import de.pandale.den.android.ui.DenPage
+import de.pandale.den.android.ui.DenUiState
+import de.pandale.den.android.ui.DenViewModel
+import java.io.File
+import java.util.Properties
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+private const val CONFIG_FILE_NAME = "den-e2e.properties"
+private const val EVIDENCE_DIR_NAME = "den-e2e-evidence"
+
+@RunWith(AndroidJUnit4::class)
+class DenEmulatorAcceptanceTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<DenEmulatorTestActivity>()
+
+    private lateinit var config: EmuConfig
+
+    private val viewModel: DenViewModel
+        get() = composeRule.activity.viewModel
+
+    @Before
+    fun loadConfig() {
+        config = EmuConfig.load()
+    }
+
+    @Test
+    fun listingTakeoverTabSwitchAndExplicitDetach() {
+        val workspace = "android-emulator-one"
+        val tabs = listOf("alpha", "editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createWorkspace(created, workspace, tabs)
+                created
+            }
+            val before = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            val namesBefore = runBlocking { readZmxNames(current) }
+
+            driveConnect(config.hostKey)
+            val listed = awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            val row = listed.workspaces.firstOrNull { candidate -> candidate.name == workspace }
+                ?: throw AssertionError("workspace $workspace not listed")
+            assertTrue(row.tabTitles.contains("alpha"))
+            assertTrue(row.tabTitles.contains("editor"))
+            assertVisibleText(workspace)
+            captureScreenshot("shot-workspaces.png")
+
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(workspace, attached.workspace)
+            assertEquals(tabs.size + 1, attached.attachedCount)
+            assertEquals(
+                setOf(workspace, "$workspace:alpha", "$workspace:editor"),
+                attached.tabs.map { tab -> tab.session }.toSet(),
+            )
+            attached.tabs.filter { tab -> tab.session != workspace }.forEach { tab ->
+                assertVisibleText(tab.title)
+            }
+            captureScreenshot("shot-tabstrip.png")
+
+            viewModel.selectTab("$workspace:editor")
+            awaitState { it.selectedTab == "$workspace:editor" }
+
+            viewModel.detach()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            captureScreenshot("shot-detach.png")
+
+            val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            assertEquals(before.legs, after.legs)
+            assertEquals(namesBefore, runBlocking { readZmxNames(current) })
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun reconnectPreservesIdentitiesAndTabs() {
+        val workspace = "android-emulator-two"
+        val tabs = listOf("alpha", "editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createWorkspace(created, workspace, tabs)
+                created
+            }
+            val before = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            val namesBefore = runBlocking { readZmxNames(current) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val sessionsBefore = attached.tabs.map { tab -> tab.session }
+
+            viewModel.reconnect()
+            awaitState { it.busy }
+            val restored = awaitState { !it.busy && it.page == DenPage.ATTACHED }
+            assertEquals(workspace, restored.workspace)
+            assertEquals(tabs.size + 1, restored.attachedCount)
+            assertEquals(sessionsBefore, restored.tabs.map { tab -> tab.session })
+            assertNull(restored.errorText)
+            assertNull(restored.connectError)
+
+            val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            assertEquals(before.legs, after.legs)
+            assertEquals(namesBefore, runBlocking { readZmxNames(current) })
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun wrongPinnedHostKeyShowsVisibleError() {
+        driveConnect(hostKey = config.wrongHostKey)
+        val failed = awaitState { it.connectError != null }
+        assertEquals(DenPage.CONNECT, failed.page)
+        val message = failed.connectError ?: throw AssertionError("missing connect error")
+        try {
+            captureScreenshot("shot-error.png")
+            assertVisibleText("Error: $message")
+        } finally {
+            clearKeyFormState()
+        }
+    }
+
+    @Test
+    fun hostCloseRequestCausesVisibleAutoDetach() {
+        val workspace = "android-emulator-four"
+        val tabs = listOf("alpha", "editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createWorkspace(created, workspace, tabs)
+                created
+            }
+            val before = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            val namesBefore = runBlocking { readZmxNames(current) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            val focus = runBlocking { current.exec(DenCommand.focus(workspace)) }
+            assertEquals(2, focus.exitCode)
+            assertTrue(focus.stderr.contains("the screen that shows this session did not answer"))
+
+            val closed = awaitState(90_000) {
+                it.page == DenPage.CONNECT && it.closeRequestedWorkspace == workspace
+            }
+            assertEquals(workspace, closed.closeRequestedWorkspace)
+            assertVisibleText("Host requested close for $workspace; detached locally.")
+
+            val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            assertEquals(before.legs, after.legs)
+            assertEquals(namesBefore, runBlocking { readZmxNames(current) })
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    private fun driveConnect(hostKey: String) {
+        val target = viewModel
+        target.onHostChange(config.host)
+        target.onPortChange(config.port.toString())
+        target.onUsernameChange(config.username)
+        target.onPrivateKeyChange(config.privateKey)
+        target.onHostKeyChange(hostKey)
+        target.onPassphraseChange(config.passphrase)
+        target.connect()
+    }
+
+    private fun clearKeyFormState() {
+        viewModel.onPrivateKeyChange("")
+        viewModel.onPassphraseChange("")
+    }
+
+    // Never log full state or the form: form.privateKey holds the secret until cleared and raw am instrument output is kept as evidence.
+    private fun awaitState(timeoutMs: Long = 60_000, predicate: (DenUiState) -> Boolean): DenUiState {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val state = viewModel.state.value
+            if (predicate(state)) {
+                composeRule.waitForIdle()
+                val settled = viewModel.state.value
+                if (predicate(settled)) {
+                    return settled
+                }
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError(
+                    "timed out after ${timeoutMs}ms: page=${state.page} busy=${state.busy} " +
+                        "connectError=${state.connectError} listError=${state.listError} " +
+                        "errorText=${state.errorText}",
+                )
+            }
+            Thread.sleep(50)
+        }
+    }
+
+    private fun assertVisibleText(text: String) {
+        composeRule.onNodeWithText(text, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    private fun captureScreenshot(name: String) {
+        composeRule.waitForIdle()
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        val directory = File(externalFilesDir(), EVIDENCE_DIR_NAME)
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw IllegalStateException("cannot create evidence dir: ${directory.absolutePath}")
+        }
+        File(directory, name).outputStream().use { output ->
+            if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                throw IllegalStateException("cannot encode screenshot: $name")
+            }
+        }
+    }
+
+    private fun cleanupAfterTest(fixture: FixtureTransport?, workspace: String, tabs: List<String>) {
+        try {
+            viewModel.detach()
+            awaitState(15_000) { it.page == DenPage.CONNECT }
+        } catch (_: Throwable) {
+        }
+        runBlocking {
+            if (fixture != null) {
+                try {
+                    cleanupWorkspace(fixture, workspace, tabs)
+                } catch (_: Throwable) {
+                }
+                try {
+                    fixture.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun externalFilesDir(): File {
+        return InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null)
+            ?: throw IllegalStateException("external files dir unavailable")
+    }
+
+    private suspend fun newFixtureTransport(config: EmuConfig): FixtureTransport {
+        val delegate = CbsshWorkspaceTransport.connect(
+            DenSshConfig(
+                host = config.host,
+                username = config.username,
+                privateKeyData = config.privateKey,
+                hostKey = OpenSshPublicKey.parse(config.hostKey),
+                port = config.port,
+                passphrase = config.passphrase.takeIf { it.isNotEmpty() },
+            ),
+        )
+        return FixtureTransport(delegate, commandPrefix(config))
+    }
+
+    private fun commandPrefix(config: EmuConfig): String {
+        return ShellQuote.command(
+            listOf(
+                "env",
+                "PATH=${config.binDir}:/usr/local/bin:/usr/bin:/bin",
+                "XDG_RUNTIME_DIR=${config.runtimeDir}",
+                "ZMX_DIR=${config.runtimeDir}/zmx",
+                "XDG_CONFIG_HOME=${config.runtimeDir}/config",
+                "XDG_STATE_HOME=${config.runtimeDir}/state",
+                "XDG_CACHE_HOME=${config.runtimeDir}/cache",
+            ),
+        ) + " "
+    }
+
+    private suspend fun createWorkspace(transport: FixtureTransport, workspace: String, tabs: List<String>) {
+        val names = listOf(workspace) + tabs.map { tab -> "$workspace:$tab" }
+        transport.exec(ShellQuote.command(listOf("zmx", "kill") + names + "--force"))
+        for (name in names) {
+            transport.exec(ShellQuote.command(listOf("zmx", "run", name, "-d", "sleep", "300")))
+                .requireSuccess()
+        }
+        transport.exec(ShellQuote.command(listOf("zmx", "set", workspace, "kind=workspace")))
+            .requireSuccess()
+        for (tab in tabs) {
+            transport.exec(
+                ShellQuote.command(
+                    listOf("zmx", "set", "$workspace:$tab", "kind=tab", "workspace=$workspace", "tab=$tab"),
+                ),
+            ).requireSuccess()
+        }
+    }
+
+    private suspend fun cleanupWorkspace(transport: FixtureTransport, workspace: String, tabs: List<String>) {
+        val names = listOf(workspace) + tabs.map { tab -> "$workspace:$tab" }
+        transport.exec(ShellQuote.command(listOf("zmx", "kill") + names + "--force"))
+    }
+
+    private suspend fun readWorkspace(
+        transport: FixtureTransport,
+        workspace: String,
+        legCount: Int,
+    ): WorkspaceAttach {
+        val controller = WorkspaceController(transport)
+        return withTimeout(30_000) {
+            while (true) {
+                val plan = controller.listWorkspaces()
+                    .firstOrNull { candidate -> candidate.workspace == workspace }
+                if (plan != null && plan.legs.size == legCount) {
+                    return@withTimeout plan
+                }
+                delay(100)
+            }
+            throw IllegalStateException("unreachable")
+        }
+    }
+
+    private suspend fun readZmxNames(transport: FixtureTransport): Set<String> {
+        return ZmxList.parseNames(
+            transport.exec(ShellQuote.command(listOf("zmx", "list", "--short"))).requireSuccess().stdout,
+        )
+    }
+}
+
+private class EmuConfig(
+    val host: String,
+    val port: Int,
+    val username: String,
+    val privateKey: String,
+    val hostKey: String,
+    val wrongHostKey: String,
+    val passphrase: String,
+    val runtimeDir: String,
+    val binDir: String,
+) {
+    companion object {
+        fun load(): EmuConfig {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val file = File(context.filesDir, CONFIG_FILE_NAME)
+            if (!file.isFile) {
+                throw IllegalStateException("missing emulator test config: ${file.absolutePath}")
+            }
+            val properties = Properties()
+            file.inputStream().use { input -> properties.load(input) }
+            fun required(key: String): String {
+                val value = properties.getProperty(key)?.trim()
+                if (value.isNullOrEmpty()) {
+                    throw IllegalStateException("missing emulator test config key: $key")
+                }
+                return value
+            }
+            val port = required("port").toIntOrNull()
+                ?: throw IllegalStateException("invalid emulator test config key: port")
+            val privateKey = String(
+                Base64.decode(required("privateKeyBase64"), Base64.DEFAULT),
+                Charsets.UTF_8,
+            )
+            return EmuConfig(
+                host = required("host"),
+                port = port,
+                username = required("username"),
+                privateKey = privateKey,
+                hostKey = required("hostKey"),
+                wrongHostKey = required("wrongHostKey"),
+                passphrase = properties.getProperty("passphrase")?.trim().orEmpty(),
+                runtimeDir = required("runtimeDir"),
+                binDir = required("binDir"),
+            )
+        }
+    }
+}
+
+private class FixtureTransport(
+    private val delegate: CbsshWorkspaceTransport,
+    private val prefix: String,
+) : WorkspaceTransport {
+    override suspend fun exec(command: String): CommandResult {
+        return delegate.exec(prefix + command)
+    }
+
+    override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
+        return delegate.attach(prefix + command, identity)
+    }
+
+    override suspend fun close() {
+        delegate.close()
+    }
+}

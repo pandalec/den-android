@@ -17,7 +17,9 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.HexFormat
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -467,6 +469,92 @@ class CbsshIntegrationTest {
                     "android-contract-one",
                     (request.getValue("workspace") as JsonPrimitive).content,
                 )
+
+                active.output.close()
+                running.await()
+                assertEquals(0, active.awaitExit())
+                assertTrue(active.stderrText().isEmpty())
+            }
+        } finally {
+            endpoint.close()
+            bridge?.close()
+            try {
+                transport.exec(ShellQuote.command(listOf("rm", "-f", route.path)))
+            } catch (_: Throwable) {
+            }
+            transport.close()
+        }
+    }
+
+    @Test
+    fun routeClientEndpointHandlesSimultaneousRealRequestsAndOrderedReplies() = runBlocking {
+        val transport = connect()
+        val route = ViewerRoute(
+            "${required("DEN_SSH_TEST_RUNTIME")}/android-multi-${System.nanoTime()}.sock",
+            "android-test",
+        )
+        var bridge: CbsshRouteBridge? = null
+        val started = AtomicInteger(0)
+        val bothStarted = CompletableDeferred<Unit>()
+        val seen = ConcurrentHashMap<String, JsonObject>()
+        val endpoint = RouteClientEndpoint { request ->
+            val workspace = (request.getValue("workspace") as JsonPrimitive).content
+            seen[workspace] = request
+            if (started.incrementAndGet() == 2) bothStarted.complete(Unit)
+            withTimeout(5_000) { bothStarted.await() }
+            val size = if (workspace == "one") 200_000 else 300_000
+            buildJsonObject {
+                put("ok", buildJsonObject {
+                    put("workspace", workspace)
+                    put("data", "x".repeat(size))
+                })
+            }
+        }
+        try {
+            val active = transport.routeBridge(routeCommandPrefix() + DenCommand.routeBridge(route))
+            bridge = active
+            withTimeout(30_000) {
+                val running = async { endpoint.run(active.input, active.output) }
+                val script = """
+                    import json,socket,sys
+                    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    s.settimeout(10)
+                    s.connect(sys.argv[1])
+                    request=json.dumps({"op":"close","workspace":sys.argv[2]},separators=(",",":")).encode()+b"\n"
+                    s.sendall(request)
+                    s.shutdown(socket.SHUT_WR)
+                    data=bytearray()
+                    while True:
+                        chunk=s.recv(65536)
+                        if not chunk: break
+                        data.extend(chunk)
+                    reply=json.loads(data)
+                    expected=int(sys.argv[3])
+                    assert reply["ok"]["workspace"]==sys.argv[2]
+                    assert reply["ok"]["data"]=="x"*expected
+                    print(len(reply["ok"]["data"]))
+                    s.close()
+                """.trimIndent()
+                val first = async {
+                    transport.exec(
+                        ShellQuote.command(
+                            listOf("python3", "-c", script, route.path, "one", "200000"),
+                        ),
+                    )
+                }
+                val second = async {
+                    transport.exec(
+                        ShellQuote.command(
+                            listOf("python3", "-c", script, route.path, "two", "300000"),
+                        ),
+                    )
+                }
+                val results = listOf(first.await(), second.await())
+                assertEquals(listOf(0, 0), results.map { it.exitCode })
+                assertEquals(listOf("200000", "300000"), results.map { it.stdout.trim() })
+                assertTrue(results.all { it.stderr.isEmpty() })
+                assertEquals(setOf("one", "two"), seen.keys)
+                assertEquals(2, started.get())
 
                 active.output.close()
                 running.await()

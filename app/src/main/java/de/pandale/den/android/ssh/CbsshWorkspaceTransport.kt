@@ -1,9 +1,10 @@
 package de.pandale.den.android.ssh
 
+import de.pandale.den.android.client.RouteBridge
+import de.pandale.den.android.client.RouteBridgeTransport
 import de.pandale.den.android.core.AttachLeg
 import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.SessionIdentity
-import de.pandale.den.android.core.WorkspaceTransport
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -38,7 +39,7 @@ class SshTransportException(
 
 class CbsshWorkspaceTransport private constructor(
     private val client: SshClient,
-) : WorkspaceTransport {
+) : RouteBridgeTransport {
     private val closed = AtomicBoolean(false)
 
     companion object {
@@ -162,6 +163,8 @@ class CbsshWorkspaceTransport private constructor(
         }
     }
 
+    override suspend fun openRouteBridge(command: String): RouteBridge = routeBridge(command)
+
     suspend fun remotePortForward(
         remoteBindAddress: String,
         remoteBindPort: Int,
@@ -187,7 +190,7 @@ class CbsshWorkspaceTransport private constructor(
 
 class CbsshRouteBridge internal constructor(
     private val session: SshSession,
-) : Closeable {
+) : RouteBridge {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closed = AtomicBoolean(false)
     private val finished = AtomicBoolean(false)
@@ -198,8 +201,8 @@ class CbsshRouteBridge internal constructor(
     private val endpointOutput = PipedOutputStream(hostInput)
     private val stderr = ByteArrayOutputStream()
 
-    val input: InputStream = endpointInput
-    val output: OutputStream = endpointOutput
+    override val input: InputStream = endpointInput
+    override val output: OutputStream = endpointOutput
 
     init {
         scope.launch {
@@ -255,7 +258,7 @@ class CbsshRouteBridge internal constructor(
         }
     }
 
-    suspend fun awaitExit(): Int {
+    override suspend fun awaitExit(): Int {
         if (closed.get()) throw SshTransportException("SSH route bridge is closed")
         val exit = session.exitInfo.await()
         return when (exit) {
