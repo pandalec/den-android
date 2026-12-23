@@ -5,6 +5,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val LEGACY_CLEANUP_TIMEOUT_MS = 5_000L
 
 data class CommandResult(
     val command: String,
@@ -56,17 +59,20 @@ class WorkspaceController(
     private var currentRoute: ViewerRoute? = null
     private var attempted: List<SessionIdentity> = emptyList()
     private var legs: List<AttachLeg> = emptyList()
+    private var closed = false
 
     suspend fun listWorkspaces(): List<WorkspaceAttach> = withLock {
+        check(!closed) { "controller is closed; create a new controller for a new transport" }
         val snapshot = readSnapshot()
         AttachPlan.all(snapshot.rows, snapshot.zmxNames)
     }
 
     suspend fun takeover(workspace: String, route: ViewerRoute): ControllerState = withLock {
+        check(!closed) { "controller is closed; create a new controller for a new transport" }
         check(currentPlan == null && currentRoute == null && attempted.isEmpty() && legs.isEmpty()) {
             "workspace already attached"
         }
-        val snapshot = readSnapshot()
+        val snapshot = readSnapshot(requireAttachReady = true)
         val fresh = AttachPlan.forWorkspace(snapshot.rows, snapshot.zmxNames, workspace)
         currentRoute = route
         try {
@@ -90,6 +96,7 @@ class WorkspaceController(
         route: ViewerRoute,
         newTransport: WorkspaceTransport,
     ): ControllerState = withLock {
+        check(!closed) { "controller is closed; create a new controller for a new transport" }
         val previous = currentPlan ?: throw IllegalStateException("no workspace attached")
         val previousRoute = checkNotNull(currentRoute)
         val previousSelection = currentSelection?.identity?.name
@@ -97,7 +104,7 @@ class WorkspaceController(
         check(route.path != previousRoute.path) { "reconnect requires a fresh route" }
         check(newTransport !== transport) { "reconnect requires a new transport" }
         val fresh = try {
-            val snapshot = readSnapshot(newTransport)
+            val snapshot = readSnapshot(newTransport, requireAttachReady = true)
             AttachPlan.validateReconnect(previous, snapshot.rows, snapshot.zmxNames)
         } catch (error: Throwable) {
             try {
@@ -110,7 +117,18 @@ class WorkspaceController(
         val oldLegs = legs
         val oldTransport = transport
         transport = newTransport
-        withContext(NonCancellable) { closeLegacy(oldLegs, oldTransport) }
+        withContext(NonCancellable) {
+            try {
+                withTimeoutOrNull(LEGACY_CLEANUP_TIMEOUT_MS) {
+                    closeLegacy(oldLegs, oldTransport, attempted, previousRoute)
+                }
+            } finally {
+                try {
+                    oldTransport.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
         reset()
         currentRoute = route
         try {
@@ -167,6 +185,7 @@ class WorkspaceController(
 
     private suspend fun detachLocked() {
         val route = currentRoute ?: return
+        closed = true
         var failure: Throwable? = null
         for (leg in legs.asReversed()) {
             try {
@@ -191,20 +210,28 @@ class WorkspaceController(
         failure?.let { throw it }
     }
 
-    private suspend fun closeLegacy(legs: List<AttachLeg>, transport: WorkspaceTransport) {
+    private suspend fun closeLegacy(
+        legs: List<AttachLeg>,
+        transport: WorkspaceTransport,
+        identities: List<SessionIdentity>,
+        route: ViewerRoute,
+    ) {
         for (leg in legs.asReversed()) {
             try {
                 leg.close()
             } catch (_: Throwable) {
             }
         }
-        try {
-            transport.close()
-        } catch (_: Throwable) {
+        for (identity in identities.asReversed()) {
+            try {
+                transport.exec(DenCommand.detachViewer(identity.name, route)).requireSuccess()
+            } catch (_: Throwable) {
+            }
         }
     }
 
     private suspend fun compensate(workspace: String, route: ViewerRoute, cause: Throwable) {
+        closed = true
         for (leg in legs.asReversed()) {
             try {
                 leg.close()
@@ -232,9 +259,15 @@ class WorkspaceController(
         reset()
     }
 
-    private suspend fun readSnapshot(source: WorkspaceTransport = transport): Snapshot {
+    private suspend fun readSnapshot(
+        source: WorkspaceTransport = transport,
+        requireAttachReady: Boolean = false,
+    ): Snapshot {
         val ping = DenPingJson.parse(source.exec(DenCommand.ping()).requireSuccess().stdout)
         check(ping.supportsAttachExisting()) { "host lacks attach-existing capability" }
+        if (requireAttachReady) {
+            check(ping.supportsAttachReady()) { "host lacks attach-ready capability" }
+        }
         val rows = DenListJson.parse(source.exec(DenCommand.list()).requireSuccess().stdout)
         val zmxNames = ZmxList.parseNames(source.exec(DenCommand.zmxList()).requireSuccess().stdout)
         return Snapshot(rows, zmxNames)

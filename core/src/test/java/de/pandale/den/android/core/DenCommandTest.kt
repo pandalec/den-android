@@ -20,12 +20,12 @@ class DenCommandTest {
         assertEquals("'den' 'claim' 'workspace-one'", DenCommand.claim("workspace-one"))
         assertEquals("'den' 'focus' 'workspace-one'", DenCommand.focus("workspace-one"))
         assertEquals(
-            "'env' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
+            "'env' 'DEN_ATTACH_READY=1' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
                 "'den' 'attach-existing' 'workspace-one:editor' '42' '1234'",
             attach(identity),
         )
         assertEquals(
-            "'env' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
+            "'env' 'DEN_ATTACH_READY=1' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
                 "'den' 'attach-existing' 'workspace-one:editor' '42' '4294967295'",
             attach(identity.copy(pid = 0xffffffffL)),
         )
@@ -42,7 +42,7 @@ class DenCommandTest {
     fun quotesRouteEnvironmentAsOneArgument() {
         val spaced = ViewerRoute("/run/user/1000/den route/a.sock", "android-1")
         assertEquals(
-            "'env' 'DEN_ROUTE=/run/user/1000/den route/a.sock' 'DEN_CLIENT=android-1' " +
+            "'env' 'DEN_ATTACH_READY=1' 'DEN_ROUTE=/run/user/1000/den route/a.sock' 'DEN_CLIENT=android-1' " +
                 "'den' 'attach-existing' 'workspace-one:editor' '42' '1234'",
             DenCommand.attachExisting(identity, spaced),
         )

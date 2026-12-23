@@ -1,14 +1,15 @@
 # First native Android release
 
-Status: authoritative working scope, 2026-12-23. Den pid listing and
-attach-existing/detach-viewer daemon operations are implemented on
-`feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. The app scaffold and 52 pure core tests pass, and repeated GitHub scaffold
-APK builds pass. Host CLI is implemented with the accepted den-only race; no zmx
-changes are planned. The headless den-d VM runs host builds and verifies the APK label
-`Den`. Android runtime spikes, the app SSH transport and UI, and device tests remain
-pending. SDK provisioning is approved inside den-d; emulator system images and
-acceptance still need an explicit memory target.
+Status: authoritative working scope, 2026-12-23. Den pid listing,
+attach-existing/detach-viewer daemon operations, and the attach-ready handshake are
+implemented on `feat/android-attach-existing`; the live-viewed routed Restore guard
+has focused VM coverage. There are 67 passing hermetic unit tests and 11 passing
+real two-VM SSH integration tests. Host CLI is implemented with the accepted den-only
+race; no zmx changes are planned. The headless den-d VM runs host builds and verifies
+the APK label `Den`. The SSH adapter is verified on the host JVM, but Android runtime,
+the Compose workspace UI, terminal rendering, and device tests remain pending. SDK
+provisioning is approved inside den-d; emulator system images and acceptance still
+need an explicit memory target.
 
 ## 1. Observable outcome
 
@@ -95,6 +96,19 @@ capability is rejected visibly; the app must not send a request whose unknown fi
 could be ignored and then fall back to creation. Separate operations leave every
 existing `AttachSession` caller and its create-on-demand behavior unchanged.
 
+Capability bit 32, named `attach-ready`, advertises the opt-in CLI handshake. The app
+requires both bits before takeover or reconnect; read-only listing needs only bit 16.
+The host must install matching daemon and CLI versions because dend advertises this
+CLI-implemented bit. With `DEN_ATTACH_READY=1`, the hidden CLI emits and flushes
+`DEN_ATTACH_READY_V1:` on stdout immediately before the unchanged zmx exec. Pre-exec
+failures emit `DEN_ATTACH_ERROR_V1 ` plus the `ApiError` JSON on stdout, the same
+stream as the ready marker, allowing the adapter to distinguish `claimed-by-other`
+from other failures without parsing human text, colliding exit codes, or depending on
+a server merging PTY stderr. Human diagnostics stay on stderr. The CLI removes both
+`DEN_ROUTE` and `DEN_ATTACH_READY` from the zmx environment. Without the opt-in,
+behavior is unchanged. A host with only bit 16 can be listed, but mutation is rejected
+before claim or attach rather than risking an attach that the app cannot classify.
+
 `AttachExisting` must:
 
 - Query a fresh session list directly and validate the exact real session name,
@@ -114,18 +128,24 @@ compensation an immediate cleanup path instead of waiting for the 10 second swee
 Implementation status: `26d96a5`, `2a64f1b`, `f041c6b`, and `2adb6bb` on
 `feat/android-attach-existing` add optional pid listing, both daemon operations,
 capability advertisement, the Restore guard, wire fixtures, and host CLI entry points.
-Den-c passed 826 workspace tests with 0 failures and 3 ignored. The internal CLI
+The attach-ready change adds bit 32 and the opt-in handshake without changing zmx.
+Final den-c evidence `attach-ready-review4-workspace.log` records 828 passed, 0 failed,
+and 3 ignored across 21 suites, followed by a successful candidate build. The internal CLI
 commands are hidden from root help and have direct subcommand help.
 
 The internal host CLI `attach-existing <session> <created> <pid>` and
 `detach-viewer <session> <route>` entry points carry the existing `DEN_ROUTE` and
-`DEN_CLIENT` context. Neither command exposes general remote exec.
+`DEN_CLIENT` context. Attach-existing also honors `DEN_ATTACH_READY=1` for the versioned
+success and structured-error markers. Neither command exposes general remote exec.
 
 The Kotlin core now enumerates root-only and tab-only workspaces and requires a
 validated `ViewerRoute` for attach and detach commands. Attach commands set the exact
-`DEN_ROUTE` and `DEN_CLIENT` environment through `env`; detach uses the same route
-value. Den-d evidence `run.oQbvhl` records 52 passing core tests, lint, APK assembly,
-and `aapt2` verification of package `de.pandale.den.android` and label `Den`.
+`DEN_ATTACH_READY`, `DEN_ROUTE`, and `DEN_CLIENT` environment through `env`; detach uses
+the same route value. Den-d evidence `run.cBgXm6` records 57 passing core tests and 10
+passing app unit tests, lint, APK assembly, and `aapt2` verification of package
+`de.pandale.den.android`, label `Den`, and the Internet permission. The evidence
+directory contains the JUnit XML and sideloadable APK; its SHA-256 is
+`448f4858b8f8be5236424ac347c8450b69233ea632aeb4b94f67cebf457701d0`.
 
 ### 4.2 Accepted den-only handoff race
 
@@ -217,18 +237,31 @@ Reconnect requires a distinct transport and fresh route, validates the complete 
 snapshot before mutation, and preserves selection. Snapshot or stale-identity failure
 closes only the new transport and leaves the current attachment untouched. Reconnect
 attempts new attach legs before claiming and retries once after `ClaimedByOtherException`.
-`AttachLeg` exposes output, input, resize, and close for the terminal UI.
+Legacy legs and exact old session+route viewers are closed best-effort before the old
+transport closes; a broken old connection still falls back to the existing sweeper.
+`AttachLeg` exposes output, input, resize, and close for the terminal UI. Detach and
+compensation mark the controller closed before closing its legs and transport; subsequent
+listing, takeover, or reconnect fails fast and the UI must create a fresh controller and
+transport.
 
-Eleven fake-transport tests in den-d evidence `run.oQbvhl` prove listing, shared-route
+Fifteen fake-transport tests in den-d evidence `run.cBgXm6` prove listing, shared-route
 takeover, app-local selection, attach and claim compensation, reverse idempotent
-detach, missing-capability refusal, reconnect success and selection preservation,
-selective claim retry, stale-identity and snapshot-failure cleanup, and fresh
-route/transport refusal. The real SSH adapter remains unimplemented.
+detach, closed-controller refusal, missing-capability and attach-ready mutation refusal,
+reconnect success and selection preservation, selective claim retry, no claim for other
+failures, stale-identity and snapshot-failure cleanup, bounded legacy cleanup, exact
+legacy-route cleanup, and fresh route/transport refusal. The app-layer cbssh adapter
+implements the same contract. Real evidence `ssh-run.qiPYRp` adds 11 passing two-VM
+tests, including real workspace takeover/detach and two ClaimBack/reconnect variants
+with exactly one claim. Both assert the route Close request and remote leg termination;
+one verifies exact old-route cleanup and the other drops the old transport first.
 
 ## 5. Android transport and rendering spikes
 
-The transport is not decided yet. Prove the smallest reusable stack before building
-the app around it:
+cbssh 0.6.16 is integrated in the app layer with strict in-memory host-key pinning,
+public-key authentication, persistent master connections, exec, PTY attach, concurrent
+attach stdout/stderr draining, resize, and remote forwarding. A current-upstream submodule was rejected because den-android
+uses SHA-256 and upstream uses SHA-1; the stable Maven release is the tested version.
+Android runtime compatibility, especially Ktor networking, remains unproven.
 
 Real payload status: two genuine OpenSSH runs in disposable den-c evidence
 `cbssh-payload-20261223-154759` passed with exact 300-byte and 500-byte binary payload
@@ -260,9 +293,12 @@ UNIX-socket bridge, or termlib rendering.
   write a new SSH stack or VT parser.
 
 Spike status: run 51346841435 passes the selected cbssh host-JVM tests and termlib's
-filtered `PipelineThreadingTest` after building the host JNI library. Real cbssh
-forwarding payload proof is recorded in `cbssh-payload-20261223-154759`. Android
-runtime behavior and the reverse UNIX route bridge remain unproven.
+filtered `PipelineThreadingTest` after building the host JNI library. Integration
+evidence `ssh-run.qiPYRp` passes 11 real den-d-to-den-c tests with zero failures,
+errors, or skips, including binary forwarding hashes, the wired exec cap and timeout,
+normal and exceptional leg closure, and real controller takeover/reconnect. Earlier payload proof is recorded in
+`cbssh-payload-20261223-154759`. Android runtime behavior and the reverse UNIX route
+bridge remain unproven.
 
 ## 6. Acceptance and evidence matrix
 
@@ -281,6 +317,11 @@ runtime behavior and the reverse UNIX route bridge remain unproven.
 - CLI `attach-existing` proves exact request fields and plain `zmx attach` argv;
   missing or stale daemon identities return `no-session` without an exec.
   `detach-viewer` sends the exact session and route.
+- The opt-in ready marker is flushed before fake-zmx output, `DEN_ATTACH_READY` and
+  `DEN_ROUTE` are absent from the zmx environment, and structured stdout errors preserve
+  the exact `claimed-by-other`, `no-session`, `unsupported`, `invalid-argument`, and `io`
+  wire codes, including daemon-down and malformed replies. A host with only bit 16 can
+  be listed but is refused before mutation. Normal attach without the opt-in is unchanged.
 - The accepted den-only handoff race is visible in app and release documentation.
   No test claims that replacement during the handoff is prevented.
 
@@ -298,16 +339,19 @@ runtime behavior and the reverse UNIX route bridge remain unproven.
 - Rotation, resize, tab switch, close, and process death do not kill remote sessions.
 - Paste, special keys, detach, and visible errors have focused UI tests.
 
-Implementation status: 52 pure core tests pass in den-d evidence `run.oQbvhl`, covering
-wire-type den list and zmx name parsing, capability negotiation, attach planning,
-reconnect identity comparison, local real-tab identity filtering, exact
-query/claim/attach-existing/detach-viewer argv, and 11 controller tests. The app test
-task is NO-SOURCE because app tests do not exist yet. The real transport,
-rotation/resize UI, and device behavior remain unimplemented.
+Implementation status: 67 hermetic tests pass in den-d evidence `run.cBgXm6`: 57 core
+tests and 10 app tests, including 15 controller tests, handshake/host-key tests, LAN
+validation, and the exec-stream cap boundary. Real integration evidence `ssh-run.qiPYRp`
+adds 11 passing two-VM tests with saved JUnit XML, including the wired cap, remote EOF,
+and dropped-transport reconnect. Rotation/resize UI, terminal rendering, Android runtime,
+and device behavior remain unimplemented.
 
 ### Two-VM integration tests
 
-One VM runs the Android emulator and APK; the other runs the den integration peer.
+Final acceptance uses one VM for the Android emulator and APK and another for the den
+integration peer. Current `ssh-run.qiPYRp` evidence uses the host JVM on den-d, not the
+emulator; it proves the transport and controller but does not satisfy the visual or
+Android-runtime cases below.
 
 - Fresh list shows a real root when present and the tabs, with no synthesized attach
   candidate. Root-only and tab-only workspaces attach only real legs.
@@ -344,9 +388,10 @@ One VM runs the Android emulator and APK; the other runs the den integration pee
 
 - Headless den-d has verified SSH trust, static LAN addressing, idempotent SDK/Gradle
   provisioning, and repeatable host builds. Emulator system images, AVD acceptance,
-  and the two-VM integration run still need an explicit memory target.
+  and the emulator two-VM integration run still need an explicit memory target.
 - Android cbssh runtime, reverse UNIX route bridge, and termlib rendering results;
-  host-JVM remote TCP payload proof is complete.
-- Remaining root/post-sweep routed-restore proof; claim/attach compensation has
-  fake-transport coverage but still needs real SSH integration.
+  host-JVM remote TCP payload and real controller integration proof are complete.
+- Remaining root/post-sweep routed-restore proof and real failure-compensation cases;
+  successful takeover, detach, and ClaimBack/reconnect now have real integration
+  coverage in addition to fake-transport failure tests.
 - App-visible documentation of the accepted den-only handoff race.

@@ -12,11 +12,12 @@ class DenPingJsonTest {
     @Test
     fun parsesFullReplyAndAcceptsAttachExisting() {
         val ping = DenPingJson.parse(
-            """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"runtime_dir":"/run/user/1000","capabilities":31,"arch":"x86_64","future_field":"ignored"}""",
+            """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"runtime_dir":"/run/user/1000","capabilities":63,"arch":"x86_64","future_field":"ignored"}""",
         )
 
-        assertEquals(DenPing(2, 2, "0.10.9", "niri", true, 31), ping)
+        assertEquals(DenPing(2, 2, "0.10.9", "niri", true, 63), ping)
         assertTrue(ping.supportsAttachExisting())
+        assertTrue(ping.supportsAttachReady())
     }
 
     @Test
@@ -32,6 +33,7 @@ class DenPingJsonTest {
             assertEquals(DenPing.PROTOCOL_MIN, ping.protocolMin)
             assertNull(ping.capabilities)
             assertFalse(ping.supportsAttachExisting())
+            assertFalse(ping.supportsAttachReady())
         }
     }
 
@@ -47,6 +49,20 @@ class DenPingJsonTest {
         assertEquals(16L, DenPing.ATTACH_EXISTING)
         assertFalse(without.supportsAttachExisting())
         assertTrue(with.supportsAttachExisting())
+    }
+
+    @Test
+    fun attachReadyRequiresItsExactCapabilityBit() {
+        val without = DenPingJson.parse(
+            """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"none","compositor":false,"capabilities":16}""",
+        )
+        val with = DenPingJson.parse(
+            """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"none","compositor":false,"capabilities":32}""",
+        )
+
+        assertEquals(32L, DenPing.ATTACH_READY)
+        assertFalse(without.supportsAttachReady())
+        assertTrue(with.supportsAttachReady())
     }
 
     @Test

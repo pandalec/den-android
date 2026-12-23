@@ -1,8 +1,10 @@
 package de.pandale.den.android.core
 
 import java.io.IOException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,6 +20,8 @@ private val TAB_TWO = SessionIdentity("workspace-two:editor", 43, 1300)
 private val ROUTE = ViewerRoute("/run/user/1000/den/android-one.sock", "android-1")
 private val ROUTE_TWO = ViewerRoute("/run/user/1000/den/android-two.sock", "android-1")
 private const val PING =
+    """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":48}"""
+private const val PING_WITHOUT_READY =
     """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":16}"""
 private const val PING_WITHOUT_CAPABILITY =
     """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":0}"""
@@ -71,11 +75,13 @@ private class FakeTransport(
     val attachFailures = mutableMapOf<String, MutableList<Throwable>>()
     var failAttach: String? = null
     var failExec: String? = null
+    var hangExec: String? = null
     var closeCount = 0
 
     override suspend fun exec(command: String): CommandResult {
         events += "exec:$command"
         execCommands += command
+        if (command == hangExec) awaitCancellation()
         if (command == failExec) throw IOException("exec failure")
         val stdout = when (command) {
             DenCommand.ping() -> pingText
@@ -223,6 +229,27 @@ class WorkspaceControllerTest {
     }
 
     @Test
+    fun closedControllerFailsFastWithoutReusingTransport() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        controller.detach()
+        val eventCount = transport.events.size
+
+        val takeoverError = assertThrows(IllegalStateException::class.java) {
+            runBlocking { controller.takeover(WORKSPACE, ROUTE_TWO) }
+        }
+        val listError = assertThrows(IllegalStateException::class.java) {
+            runBlocking { controller.listWorkspaces() }
+        }
+
+        assertTrue(takeoverError.message.orEmpty().contains("controller is closed"))
+        assertTrue(listError.message.orEmpty().contains("controller is closed"))
+        assertEquals(eventCount, transport.events.size)
+        assertEquals(1, transport.closeCount)
+    }
+
+    @Test
     fun reconnectUsesFreshTransportAndPreservesSelection() = runBlocking {
         val old = FakeTransport()
         val controller = WorkspaceController(old)
@@ -242,7 +269,34 @@ class WorkspaceControllerTest {
         assertEquals(listOf(ROOT, ALPHA, EDITOR), fresh.attachIdentities)
         assertEquals(1, old.closeCount)
         assertTrue(old.legs.all { it.closed })
+        assertEquals(
+            listOf(EDITOR, ALPHA, ROOT).map { DenCommand.detachViewer(it.name, ROUTE) },
+            old.execCommands.takeLast(3),
+        )
         assertEquals(0, fresh.closeCount)
+    }
+
+    @Test
+    fun reconnectBoundsLegacyCleanupAndClosesOldTransport() = runBlocking {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        controller.takeover(WORKSPACE, ROUTE)
+        val hanging = DenCommand.detachViewer(EDITOR.name, ROUTE)
+        old.hangExec = hanging
+        val fresh = FakeTransport()
+        val started = System.currentTimeMillis()
+
+        val state = withTimeout(12_000) {
+            controller.reconnect(WORKSPACE, ROUTE_TWO, fresh)
+        }
+        val elapsed = System.currentTimeMillis() - started
+
+        assertEquals(3, state.attachedCount)
+        assertEquals(1, old.closeCount)
+        assertTrue(old.execCommands.contains(hanging))
+        assertTrue(elapsed >= 4_000)
+        assertTrue(elapsed < 12_000)
+        controller.detach()
     }
 
     @Test
@@ -269,6 +323,25 @@ class WorkspaceControllerTest {
             fresh.events.subList(claimIndex - 2, claimIndex + 3),
         )
         assertEquals(0, fresh.closeCount)
+    }
+
+    @Test
+    fun reconnectDoesNotClaimForOtherAttachFailures() {
+        val old = FakeTransport()
+        val controller = WorkspaceController(old)
+        runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        val fresh = FakeTransport()
+        fresh.failAttach = ALPHA.name
+
+        assertThrows(IOException::class.java) {
+            runBlocking { controller.reconnect(WORKSPACE, ROUTE_TWO, fresh) }
+        }
+
+        runBlocking {
+            assertNull(controller.state())
+            assertEquals(0, fresh.execCommands.count { it == DenCommand.claim(WORKSPACE) })
+            assertEquals(1, fresh.closeCount)
+        }
     }
 
     @Test
@@ -339,6 +412,25 @@ class WorkspaceControllerTest {
             assertTrue(fresh.execCommands.isEmpty())
             assertTrue(old.legs.all { !it.closed })
         }
+    }
+
+    @Test
+    fun missingAttachReadyAllowsListingButFailsBeforeMutation() {
+        val transport = FakeTransport(pingText = PING_WITHOUT_READY)
+        val controller = WorkspaceController(transport)
+
+        val workspaces = runBlocking { controller.listWorkspaces() }
+        assertEquals(listOf(WORKSPACE, "workspace-two"), workspaces.map { it.workspace })
+        transport.events.clear()
+
+        val error = assertThrows(IllegalStateException::class.java) {
+            runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        }
+
+        assertTrue(error.message.orEmpty().contains("attach-ready"))
+        assertEquals(listOf("exec:${DenCommand.ping()}"), transport.events)
+        assertTrue(transport.attachCommands.isEmpty())
+        assertEquals(0, transport.closeCount)
     }
 
     @Test

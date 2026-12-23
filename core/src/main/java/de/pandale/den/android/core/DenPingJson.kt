@@ -12,17 +12,22 @@ data class DenPing(
     val compositor: Boolean,
     val capabilities: Long?,
 ) {
-    fun supportsAttachExisting(): Boolean {
+    fun supportsAttachExisting(): Boolean = hasCapability(ATTACH_EXISTING)
+
+    fun supportsAttachReady(): Boolean = hasCapability(ATTACH_READY)
+
+    private fun hasCapability(capability: Long): Boolean {
         val bits = capabilities ?: return false
         return protocolMin <= PROTOCOL_VERSION &&
             PROTOCOL_MIN <= protocolVersion &&
-            (bits and ATTACH_EXISTING) == ATTACH_EXISTING
+            (bits and capability) == capability
     }
 
     companion object {
         const val PROTOCOL_VERSION = 2L
         const val PROTOCOL_MIN = 2L
         const val ATTACH_EXISTING = 1L shl 4
+        const val ATTACH_READY = 1L shl 5
     }
 }
 

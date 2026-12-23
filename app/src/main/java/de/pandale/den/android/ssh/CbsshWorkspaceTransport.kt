@@ -1,0 +1,252 @@
+package de.pandale.den.android.ssh
+
+import de.pandale.den.android.core.AttachLeg
+import de.pandale.den.android.core.CommandResult
+import de.pandale.den.android.core.SessionIdentity
+import de.pandale.den.android.core.WorkspaceTransport
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.connectbot.sshlib.AuthResult
+import org.connectbot.sshlib.ConnectResult
+import org.connectbot.sshlib.PortForwarder
+import org.connectbot.sshlib.SessionExit
+import org.connectbot.sshlib.SshClient
+import org.connectbot.sshlib.SshClientConfig
+import org.connectbot.sshlib.SshSession
+
+class SshTransportException(
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
+class CbsshWorkspaceTransport private constructor(
+    private val client: SshClient,
+) : WorkspaceTransport {
+    private val closed = AtomicBoolean(false)
+
+    companion object {
+        private const val ATTACH_HANDSHAKE_TIMEOUT_MS = 15_000L
+        private const val EXEC_TIMEOUT_MS = 10_000L
+
+        suspend fun connect(config: DenSshConfig): CbsshWorkspaceTransport {
+            val client = SshClient(
+                SshClientConfig {
+                    host = config.host
+                    port = config.port
+                    hostKeyVerifier = PinnedHostKeyVerifier(config.hostKey)
+                    autoDisconnectOnLastChannelClose = false
+                },
+            )
+            try {
+                when (val result = client.connect()) {
+                    ConnectResult.Success -> Unit
+                    is ConnectResult.HostKeyRejected ->
+                        throw SshTransportException("SSH host key rejected")
+                    is ConnectResult.AlgorithmMismatch ->
+                        throw SshTransportException("SSH algorithm mismatch: ${result.message}")
+                    is ConnectResult.TransportError ->
+                        throw SshTransportException("SSH transport failed", result.cause)
+                    is ConnectResult.ProtocolError ->
+                        throw SshTransportException("SSH protocol failed: ${result.message}", result.cause)
+                }
+                when (val result = client.authenticatePublicKey(
+                    config.username,
+                    config.privateKeyData,
+                    config.passphrase,
+                )) {
+                    AuthResult.Success -> Unit
+                    is AuthResult.Failure -> throw SshTransportException(
+                        "SSH public-key authentication rejected; allowed: ${result.allowedMethods.joinToString()}",
+                    )
+                    is AuthResult.Error -> throw SshTransportException(
+                        "SSH public-key authentication failed: ${result.message}",
+                        result.cause,
+                    )
+                }
+                return CbsshWorkspaceTransport(client)
+            } catch (error: Throwable) {
+                try {
+                    client.disconnect()
+                } catch (closeError: Throwable) {
+                    if (error !== closeError) error.addSuppressed(closeError)
+                }
+                throw error
+            }
+        }
+    }
+
+    override suspend fun exec(command: String): CommandResult {
+        val session = openSession()
+        try {
+            if (!session.requestExec(command)) {
+                throw SshTransportException("SSH server rejected exec")
+            }
+            return withTimeout(EXEC_TIMEOUT_MS) {
+                coroutineScope {
+                    val stdout = async { session.stdout.readAll() }
+                    val stderr = async { session.stderr.readAll() }
+                    val exit = session.exitInfo.await()
+                    val output = stdout.await()
+                    val error = stderr.await()
+                    val exitCode = when (exit) {
+                        is SessionExit.Status -> {
+                            if (exit.code !in 0L..255L) {
+                                throw SshTransportException("SSH command returned invalid exit status ${exit.code}")
+                            }
+                            exit.code.toInt()
+                        }
+                        is SessionExit.Signal -> throw SshTransportException(
+                            "SSH command terminated by signal ${exit.signalName}",
+                        )
+                        null -> throw SshTransportException("SSH command exited without a status")
+                    }
+                    CommandResult(
+                        command = command,
+                        exitCode = exitCode,
+                        stdout = output.toString(Charsets.UTF_8),
+                        stderr = error.toString(Charsets.UTF_8),
+                    )
+                }
+            }
+        } finally {
+            session.close()
+        }
+    }
+
+    override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
+        val session = openSession()
+        try {
+            if (!session.requestPty(terminalType = "xterm-256color")) {
+                throw SshTransportException("SSH server rejected PTY request")
+            }
+            if (!session.requestExec(command)) {
+                throw SshTransportException("SSH server rejected attach exec")
+            }
+            val initial = withTimeout(ATTACH_HANDSHAKE_TIMEOUT_MS) {
+                AttachHandshake(session.stdout).await()
+            }
+            return CbsshAttachLeg(identity, session, initial)
+        } catch (error: Throwable) {
+            session.close()
+            throw error
+        }
+    }
+
+    suspend fun remotePortForward(
+        remoteBindAddress: String,
+        remoteBindPort: Int,
+        localHost: String,
+        localPort: Int,
+    ): PortForwarder {
+        if (closed.get()) throw SshTransportException("SSH transport is closed")
+        return client.remotePortForward(remoteBindAddress, remoteBindPort, localHost, localPort)
+            ?: throw SshTransportException("SSH server rejected remote port forwarding")
+    }
+
+    override suspend fun close() {
+        if (closed.compareAndSet(false, true)) {
+            client.disconnect()
+        }
+    }
+
+    private suspend fun openSession(): SshSession {
+        if (closed.get()) throw SshTransportException("SSH transport is closed")
+        return client.openSession() ?: throw SshTransportException("Could not open SSH session")
+    }
+}
+
+private class CbsshAttachLeg(
+    override val identity: SessionIdentity,
+    private val session: SshSession,
+    initial: ByteArray,
+) : AttachLeg {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val channel = Channel<ByteArray>(Channel.BUFFERED)
+    private val closed = AtomicBoolean(false)
+
+    override val output: ReceiveChannel<ByteArray> = channel
+
+    init {
+        scope.launch {
+            try {
+                if (initial.isNotEmpty()) channel.send(initial)
+                coroutineScope {
+                    val stdout = launch {
+                        for (chunk in session.stdout) {
+                            channel.send(chunk)
+                        }
+                    }
+                    val stderr = launch {
+                        for (chunk in session.stderr) {
+                            channel.send(chunk)
+                        }
+                    }
+                    stdout.join()
+                    stderr.join()
+                }
+                if (closed.get()) {
+                    channel.close()
+                } else {
+                    channel.close(SshTransportException("attach channel closed unexpectedly"))
+                }
+            } catch (error: Throwable) {
+                if (closed.get()) {
+                    channel.close()
+                } else {
+                    channel.close(error)
+                }
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    override suspend fun writeInput(data: ByteArray) {
+        session.write(data)
+    }
+
+    override suspend fun resize(
+        widthChars: Int,
+        heightRows: Int,
+        widthPixels: Int,
+        heightPixels: Int,
+    ): Boolean {
+        return session.resizeTerminal(widthChars, heightRows, widthPixels, heightPixels)
+    }
+
+    override suspend fun close() {
+        if (closed.compareAndSet(false, true)) {
+            session.close()
+            scope.cancel()
+            channel.close()
+        }
+    }
+}
+
+internal const val MAX_EXEC_STREAM_BYTES = 16 * 1024 * 1024
+
+internal suspend fun ReceiveChannel<ByteArray>.readAll(
+    maxBytes: Int = MAX_EXEC_STREAM_BYTES,
+): ByteArray {
+    val result = ByteArrayOutputStream()
+    var total = 0
+    for (chunk in this) {
+        total += chunk.size
+        if (total > maxBytes) {
+            throw SshTransportException("SSH command stream exceeded $maxBytes bytes")
+        }
+        result.write(chunk)
+    }
+    return result.toByteArray()
+}

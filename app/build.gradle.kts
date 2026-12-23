@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -36,6 +37,8 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation(libs.cbssh.sshlib)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -49,4 +52,19 @@ dependencies {
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+afterEvaluate {
+    val debugUnitTest = tasks.named<Test>("testDebugUnitTest") {
+        exclude("**/*IntegrationTest.class")
+    }
+
+    tasks.register<Test>("sshIntegrationTest") {
+        group = "verification"
+        description = "Run real SSH integration tests against the configured den VM."
+        outputs.upToDateWhen { false }
+        testClassesDirs = debugUnitTest.get().testClassesDirs
+        classpath = debugUnitTest.get().classpath
+        include("**/*IntegrationTest.class")
+    }
 }

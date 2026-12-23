@@ -24,6 +24,7 @@ object DenCommand {
         return ShellQuote.command(
             listOf(
                 "env",
+                "DEN_ATTACH_READY=1",
                 "DEN_ROUTE=${route.path}",
                 "DEN_CLIENT=${route.client}",
                 "den",

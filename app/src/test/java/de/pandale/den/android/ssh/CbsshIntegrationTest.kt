@@ -1,0 +1,319 @@
+package de.pandale.den.android.ssh
+
+import de.pandale.den.android.core.ClaimedByOtherException
+import de.pandale.den.android.core.SessionIdentity
+import de.pandale.den.android.core.ShellQuote
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.HexFormat
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.connectbot.sshlib.PortForwarder
+import org.connectbot.sshlib.PublicKey
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CbsshIntegrationTest {
+    @Test
+    fun execDrainsLargeStreamsEnforcesCapAndReturnsStatus() {
+        val transport = runBlocking { connect() }
+        try {
+            val script =
+                "import sys; " +
+                "sys.stdout.buffer.write(b'O' * 3000000); sys.stdout.buffer.flush(); " +
+                "sys.stderr.buffer.write(b'E' * 4000000); sys.stderr.buffer.flush(); " +
+                "sys.exit(42)"
+            val result = runBlocking {
+                transport.exec(ShellQuote.command(listOf("python3", "-c", script)))
+            }
+
+            assertEquals(42, result.exitCode)
+            assertEquals(3_000_000, result.stdout.length)
+            assertEquals(4_000_000, result.stderr.length)
+            assertTrue(result.stdout.all { it == 'O' })
+            assertTrue(result.stderr.all { it == 'E' })
+
+            val oversized =
+                "import sys; " +
+                "sys.stdout.buffer.write(b'X' * ${MAX_EXEC_STREAM_BYTES + 1}); " +
+                "sys.stdout.buffer.flush()"
+            val error = assertThrows(SshTransportException::class.java) {
+                runBlocking {
+                    transport.exec(ShellQuote.command(listOf("python3", "-c", oversized)))
+                }
+            }
+            assertTrue(error.message.orEmpty().contains("exceeded $MAX_EXEC_STREAM_BYTES bytes"))
+            val after = runBlocking {
+                transport.exec(ShellQuote.command(listOf("printf", "after-cap")))
+            }
+            assertEquals("after-cap", after.stdout)
+        } finally {
+            runBlocking { transport.close() }
+        }
+    }
+
+    @Test
+    fun execTimeoutClosesOnlyCommandChannel() {
+        val transport = runBlocking { connect() }
+        try {
+            val started = System.currentTimeMillis()
+
+            assertThrows(TimeoutCancellationException::class.java) {
+                runBlocking {
+                    transport.exec(ShellQuote.command(listOf("sleep", "30")))
+                }
+            }
+            val elapsed = System.currentTimeMillis() - started
+
+            assertTrue(elapsed >= 8_000)
+            assertTrue(elapsed < 20_000)
+            val result = runBlocking {
+                transport.exec(ShellQuote.command(listOf("printf", "after-timeout")))
+            }
+            assertEquals("after-timeout", result.stdout)
+        } finally {
+            runBlocking { transport.close() }
+        }
+    }
+
+    @Test
+    fun wrongHostKeyIsRejected() {
+        val original = hostKey()
+        val encoded = original.encoded.copyOf()
+        encoded[0] = (encoded[0] + 1).toByte()
+        val wrong = PublicKey(original.type, encoded)
+
+        val error = assertThrows(SshTransportException::class.java) {
+            runBlocking {
+                connect(config(hostKey = wrong)).close()
+            }
+        }
+
+        assertTrue(error.message.orEmpty().contains("host key"))
+    }
+
+    @Test
+    fun wrongPrivateKeyIsRejected() {
+        val error = assertThrows(SshTransportException::class.java) {
+            runBlocking {
+                connect(config(privateKeyData = File(required("DEN_SSH_TEST_WRONG_KEY")).readText())).close()
+            }
+        }
+
+        assertTrue(error.message.orEmpty().contains("authentication"))
+    }
+
+    @Test
+    fun ptyLegExchangesInputAndResizeAndCloseKeepsMasterUsable() = runBlocking {
+        val transport = connect()
+        try {
+            val command = ShellQuote.command(
+                listOf("sh", "-c", "printf 'DEN_ATTACH_READY_V1:'; cat"),
+            )
+            val leg = transport.attach(command, SessionIdentity("integration:pty", 1, 1))
+            try {
+                leg.writeInput("ping\n".toByteArray())
+                val received = StringBuilder()
+                withTimeout(10_000) {
+                    while (!received.toString().contains("ping")) {
+                        received.append(leg.output.receive().toString(Charsets.UTF_8))
+                    }
+                }
+                assertTrue(leg.resize(100, 40, 800, 600))
+            } finally {
+                leg.close()
+            }
+            while (true) {
+                val closed = leg.output.receiveCatching()
+                if (closed.isClosed) {
+                    assertNull(closed.exceptionOrNull())
+                    break
+                }
+            }
+
+            val result = transport.exec(ShellQuote.command(listOf("printf", "after-close")))
+
+            assertEquals(0, result.exitCode)
+            assertEquals("after-close", result.stdout)
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun readyThenRemoteExitClosesLegExceptionallyAndKeepsMasterUsable() {
+        val transport = runBlocking { connect() }
+        try {
+            val script =
+                "printf '%s' 'DEN_ATTACH_READY_V1:'; " +
+                "printf 'den: exec failed\\n' >&2; exit 1"
+            val command = ShellQuote.command(listOf("sh", "-c", script))
+            val leg = runBlocking {
+                transport.attach(command, SessionIdentity("integration:eof", 1, 1))
+            }
+            try {
+                val error = assertThrows(SshTransportException::class.java) {
+                    runBlocking {
+                        withTimeout(10_000) {
+                            while (true) {
+                                leg.output.receive()
+                            }
+                        }
+                    }
+                }
+
+                assertTrue(error.message.orEmpty().contains("closed unexpectedly"))
+                val result = runBlocking {
+                    transport.exec(ShellQuote.command(listOf("printf", "after-eof")))
+                }
+                assertEquals("after-eof", result.stdout)
+            } finally {
+                runBlocking { leg.close() }
+            }
+        } finally {
+            runBlocking { transport.close() }
+        }
+    }
+
+    @Test
+    fun claimedByOtherCrossesRealPtyAndKeepsMasterUsable() {
+        val transport = runBlocking { connect() }
+        try {
+            val marker = AttachHandshake.ERROR_PREFIX +
+                "{\"code\":\"claimed-by-other\",\"message\":\"claimed by another screen\"}"
+            val script = "printf '%s\\n' ${ShellQuote.command(listOf(marker))}; exit 1"
+            val command = ShellQuote.command(listOf("sh", "-c", script))
+
+            val error = assertThrows(ClaimedByOtherException::class.java) {
+                runBlocking {
+                    withTimeout(20_000) {
+                        transport.attach(command, SessionIdentity("integration:claimed", 1, 1))
+                    }
+                }
+            }
+
+            assertEquals("claimed by another screen", error.message)
+            val result = runBlocking {
+                transport.exec(ShellQuote.command(listOf("printf", "after-claimed")))
+            }
+            assertEquals("after-claimed", result.stdout)
+        } finally {
+            runBlocking { transport.close() }
+        }
+    }
+
+    @Test
+    fun remoteForwardingDeliversBinaryPayloadsInBothDirections() = runBlocking {
+        val transport = connect()
+        try {
+            assertForwardingPayload(transport, 300)
+            assertForwardingPayload(transport, 500)
+        } finally {
+            transport.close()
+        }
+    }
+
+    private suspend fun assertForwardingPayload(transport: CbsshWorkspaceTransport, size: Int) {
+        val request = ByteArray(size) { index -> (index * 37 + 3).toByte() }
+        val response = ByteArray(size) { index -> (index * 73 + 11).toByte() }
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val localResult = CompletableFuture<String>()
+        val worker = thread(isDaemon = true) {
+            try {
+                server.accept().use { socket ->
+                    val received = socket.getInputStream().readExactly(size)
+                    socket.getOutputStream().write(response)
+                    socket.getOutputStream().flush()
+                    localResult.complete(received.sha256())
+                }
+            } catch (error: Throwable) {
+                localResult.completeExceptionally(error)
+            }
+        }
+        var forward: PortForwarder? = null
+        try {
+            forward = transport.remotePortForward(
+                "127.0.0.1",
+                0,
+                "127.0.0.1",
+                server.localPort,
+            )
+            val script =
+                "import hashlib,socket; " +
+                "p=bytes.fromhex('${request.hex()}'); " +
+                "s=socket.create_connection(('127.0.0.1',${forward.boundPort}),10); " +
+                "s.sendall(p); r=bytearray(); " +
+                "exec('while len(r)<len(p):\\n" +
+                " c=s.recv(len(p)-len(r))\\n" +
+                " if not c: raise RuntimeError(\"eof\")\\n" +
+                " r.extend(c)'); " +
+                "print(hashlib.sha256(r).hexdigest())"
+            val result = transport.exec(ShellQuote.command(listOf("python3", "-c", script)))
+
+            assertEquals(0, result.exitCode)
+            assertEquals(response.sha256(), result.stdout.trim())
+            assertEquals(request.sha256(), localResult.get(10, TimeUnit.SECONDS))
+        } finally {
+            forward?.stop()
+            server.close()
+            worker.join(1000)
+        }
+    }
+
+    private suspend fun connect(config: DenSshConfig = config()): CbsshWorkspaceTransport {
+        return CbsshWorkspaceTransport.connect(config)
+    }
+
+    private fun config(
+        hostKey: PublicKey = hostKey(),
+        privateKeyData: String = File(required("DEN_SSH_TEST_KEY")).readText(),
+    ): DenSshConfig {
+        return DenSshConfig(
+            host = required("DEN_SSH_TEST_HOST"),
+            username = required("DEN_SSH_TEST_USERNAME"),
+            privateKeyData = privateKeyData,
+            hostKey = hostKey,
+            port = System.getenv("DEN_SSH_TEST_PORT")?.toInt() ?: 22,
+            passphrase = System.getenv("DEN_SSH_TEST_PASSPHRASE")?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    private fun hostKey(): PublicKey {
+        return PublicKey(
+            required("DEN_SSH_TEST_HOST_KEY_TYPE"),
+            Base64.getDecoder().decode(required("DEN_SSH_TEST_HOST_KEY")),
+        )
+    }
+
+    private fun required(name: String): String {
+        return System.getenv(name)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("missing $name")
+    }
+}
+
+private fun java.io.InputStream.readExactly(size: Int): ByteArray {
+    val result = ByteArray(size)
+    var offset = 0
+    while (offset < size) {
+        val count = read(result, offset, size - offset)
+        if (count < 0) throw IllegalStateException("unexpected EOF at $offset of $size")
+        offset += count
+    }
+    return result
+}
+
+private fun ByteArray.sha256(): String {
+    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(this))
+}
+
+private fun ByteArray.hex(): String = HexFormat.of().formatHex(this)
