@@ -1,9 +1,9 @@
 # First native Android release
 
 Status: authoritative working scope, 2026-12-23. The recommended host contract is
-defined below, but the small zmx change still needs explicit approval. No app code,
-den changes, zmx changes, SDK installation, APK build, or device test has completed
-yet.
+defined below, but the small zmx change still needs explicit approval. The app
+scaffold and ten pure core tests exist. No den changes, zmx changes, SDK
+installation, APK build, or device test has completed yet.
 
 ## 1. Observable outcome
 
@@ -40,9 +40,10 @@ input, and terminal rendering.
 
 ## 3. Existing behavior to reuse
 
-- `den list -j` exposes `name`, `kind`, `display_name`, `workspace`, `created`,
-  `attached`, `viewed_from`, and `screen_alive` in
-  `../den/crates/protocol/src/lib.rs`.
+- `den list -j` currently exposes `name`, `kind`, `display_name`, `workspace`,
+  `created`, `attached`, `viewed_from`, and `screen_alive` in
+  `../den/crates/protocol/src/lib.rs`. The host change below adds the `pid` already
+  printed by `zmx list`.
 - Den can synthesize workspace rows. Candidate attach names must also occur in
   `zmx list --short`; synthesized rows are not attach candidates.
 - Each real tab is a separate zmx session named `<workspace>:<tab>`; see
@@ -50,10 +51,16 @@ input, and terminal rendering.
 - Existing SSH remote-driven mode already supplies host-side attach processes,
   route registration, procfs liveness/recovery, claim/claim-back, and
   `ClientRequest` routing. Reuse it rather than building a parallel remote protocol.
-- The app should invoke the host den CLI over SSH for ping, list, claim, and attach.
-  Kotlin does not need to reimplement den's Unix-socket protocol in the first slice.
-- Closing an app tab or window closes only local channels. It must never issue
-  `Kill`, `DetachAll`, or an equivalent remote operation.
+- Whole-workspace routing needs a live routed attach leg for the workspace root and
+  every real member tab. A command from an unattached root or background member can
+  otherwise fall back to local drawing or ClaimBack. Only the selected tab is
+  rendered and receives input; background legs remain attached for routing.
+- The app should invoke the host den CLI over SSH for ping, list, claim, attach, and
+  detach cleanup. Kotlin does not need to reimplement den's Unix-socket protocol in
+  the first slice.
+- Switching app tabs changes only the rendered leg. Closing the workspace closes all
+  local legs without killing remote sessions. It must never issue `Kill`,
+  `DetachAll`, or an equivalent remote operation.
 
 ## 4. Recommended host contract
 
@@ -65,31 +72,42 @@ Add a small fixed operation rather than changing the meaning of existing attach:
 AttachExisting {
     session: String,
     created: u64,
+    pid: i32,
     route: Option<String>,
     client: Option<String>,
 }
+
+DetachViewer {
+    session: String,
+    route: String,
+}
 ```
 
-Add an `attach-existing` capability bit. The app must check the capability before
-using the operation. An old daemon without the capability is rejected visibly; the
-app must not send a request whose unknown fields could be ignored and then fall back
-to creation. A separate operation also leaves every existing `AttachSession`
-caller and its create-on-demand behavior unchanged.
+Add capability bit 16 named `attach-existing`. The app must check the capability
+and require a listed `pid` before using these operations. An old daemon without the
+capability is rejected visibly; the app must not send a request whose unknown fields
+could be ignored and then fall back to creation. Separate operations leave every
+existing `AttachSession` caller and its create-on-demand behavior unchanged.
 
-The daemon operation must:
+`AttachExisting` must:
 
-- Validate the session name and require an exact real session name plus matching
-  `created` before registering a viewer or changing claim/route state.
+- Refresh a stale listing and validate the exact real session name, `created`, and
+  `pid` before registering a viewer or changing claim/route state.
 - Return the existing `no-session` error for a missing name or identity mismatch.
 - Return the existing-session attach reply only; never take the pending, SSH,
   new-workspace, or new-tab creation paths.
-- Preserve current route registration, status snapshots, viewer limits, and
-  procfs recovery for a valid attach.
+- Preserve current route registration, status snapshots, viewer limits, and procfs
+  recovery for a valid attach.
 - Leave default `AttachSession` wire fixtures and behavior compatible.
 
-Add a host CLI `attach-existing <session> <created>` entry point for the SSH app.
-It carries the existing `DEN_ROUTE` and `DEN_CLIENT` context and must not expose a
-general remote-exec operation.
+`DetachViewer` must be idempotent and remove only the viewer and route matching both
+`session` and the exact nonce route. It must not kill the zmx session or remove a
+new attach that uses a fresh route. This gives explicit detach and failed-attach
+compensation an immediate cleanup path instead of waiting for the 10 second sweep.
+
+Add host CLI `attach-existing <session> <created> <pid>` and
+`detach-viewer <session> <route>` entry points. Attach carries the existing
+`DEN_ROUTE` and `DEN_CLIENT` context. Neither command exposes general remote exec.
 
 ### 4.2 zmx: close the final handoff race
 
@@ -98,59 +116,109 @@ A den-only check is not sufficient. The host CLI currently execs plain
 (`../zmx/src/client.zig` and `../zmx/src/loop.zig`). If the session disappears after
 the den reply, a den-only guard can therefore still recreate it.
 
-The recommended small zmx addition is an `attach-existing <session> <created>`
-command that:
+The recommended small zmx addition is a flag form of the existing attach command:
 
-- Connects to the existing Unix socket without calling the create/ensure path.
-- Requests `Info` on that same connected socket and requires `created_at` to match.
-- Starts the normal client `Init` loop only after the identity check succeeds.
-- Keeps the connected descriptor tied to that daemon instance, so a replacement
-  session with the same name cannot receive the attach.
-- Leaves existing `zmx attach` create-or-attach behavior unchanged.
+```text
+zmx attach --existing --created <created> --pid <pid> <session>
+```
+
+It must:
+
+- Connect to the existing Unix socket without calling the create/ensure path.
+- Reuse `probeSession` or equivalent on that same connected socket and require both
+  `Info.created_at` and `Info.pid` to match before the normal client `Init` loop.
+  A probe timeout means unknown, never missing.
+- Keep using the verified descriptor for `Init`, so a replacement session cannot
+  receive the attach through a second connection.
+- Preserve the `zmx attach ... <session>` argv shape required by den's procfs
+  liveness, ClaimBack SIGHUP, and restart recovery checks.
+- Leave existing `zmx attach` create-or-attach behavior unchanged.
+
+`created_at` has one-second granularity. Adding `pid` distinguishes normal
+same-second recreation; same-second PID reuse remains a theoretical residual. Do
+not change the frozen `Info` wire struct. If that residual is unacceptable, a
+future random instance id needs a new IPC tag and a separate design decision.
 
 This zmx work requires a separate feature branch and explicit user approval. If it
 is not approved, the first release must either accept and document the disappearance
-race or stop before attach; calling the result race-free would be incorrect.
+race or stop before attach; it must not claim identity protection it does not have.
 
 ### 4.3 Takeover and tab routing
 
-Use the existing claim, attach, route, and ClaimBack path. The app may present one
-workspace and an app-owned strip of its real tabs, with one active terminal PTY.
-Background app tabs are detached locally while their remote sessions stay alive.
+Use the existing claim, attach, route, and ClaimBack path with this sequence:
 
-The route trace must prove the exact root-versus-tab attach sequence before
-implementation. In particular:
-
-- Verify whether tab-only routed attaches are sufficient or a workspace-root attach
-  is required for whole-workspace ownership.
-- Verify which `ClientRequest` messages the app must answer and how `EnsureTab`,
-  `FocusTab`, and `Close` map to local UI without creating remote sessions.
-- Test claim-success/attach-failure behavior. Add an atomic takeover operation only
-  if the existing sequence cannot provide acceptable failure behavior.
-- Test workspace-kind auto-restore with an existing desktop screen, without one,
-  and with detached member tabs. Tab-kind attach must not trigger member restore.
-- Test desktop ClaimBack and close behavior, then reattach from Android.
+1. Refresh `den list` and `zmx list`; validate the root and every member name,
+   `created`, and `pid` before claiming anything.
+2. Use one SSH master per workspace with concurrent attach channels and one reverse
+   route transport. The app serves `ClientRequest` on that route. Keep a routed leg
+   for the root and every real member, but render and accept input for only the
+   selected tab.
+3. Run `den claim <workspace>`, then attach the root first and every member with
+   `attach-existing`. Registering the root route before zmx `Init` keeps
+   `remote_owned` guarding workspace-kind auto-restore.
+4. App tab taps switch only the rendered leg; they do not run plain host
+   `den focus`. Commands inside remote sessions carry `DEN_SESSION` and arrive as
+   routed `FocusTab`, `EnsureTab`, or `OpenWorkspace` requests.
+5. The app accepts requests only for workspaces it successfully took over.
+   `EnsureTab` refreshes and displays only a verified real session. `OpenWorkspace`
+   refuses app-initiated creation. `FocusTab` selects an existing leg. `Close` is
+   idempotent local detach. `Status` and `Notify` are display-only.
+6. If claim or any attach fails, close the legs, call `DetachViewer` for each exact
+   route, and use the existing host focus/ClaimBack path to return the workspace to
+   the desktop. Test this compensation and its window behavior; do not add an
+   atomic takeover flag that cannot make separate requests transactional.
+7. Explicit detach closes the attach legs, calls `DetachViewer`, then closes the
+   route transport and SSH master. Reconnect uses a fresh route nonce and claims
+   again only when the host reports `claimed-by-other`.
+8. Desktop ClaimBack may SIGHUP the host attach processes and send `Close`; the app
+   handles it idempotently. After process death and viewer sweeping, existing
+   last-opener-owns failover may return the workspace to the host on a later
+   command. Test and document that behavior rather than adding persistent new
+   ownership state.
 
 Do not attach the same zmx session in two Android windows in the first release.
 zmx output is shared, user input can take leadership, and the leader controls the
 shared PTY size. Different tab sessions have independent leaders and sizes.
+Manual non-den clients cannot be forced into the app's input policy.
+
+### 4.4 Routed restore guard
+
+A routed `Request::Restore` currently falls through `RouteFail::Local` and dispatches
+with `Ownership::Deferred`; `restore_workspace` has no `remote_owned` guard. It can
+therefore draw windows or tabs on the host while a live Android viewer owns the
+workspace.
+
+When `is_viewed(from)` is true, routed restore must return a visible
+`unsupported`/`no-screen` error with no side effects. Preserve existing behavior
+when no live viewer exists. Add root and member regression tests for live viewers,
+dead routes, and the existing failover after viewer sweeping. Most other dead-route
+failures already refuse local drawing while `is_viewed` is true.
 
 ## 5. Android transport and rendering spikes
 
 The transport is not decided yet. Prove the smallest reusable stack before building
 the app around it:
 
-- cbssh has high-level TCP forwarding and explicit host-key verification. Prove
-  Android runtime compatibility, public-key auth, exec PTYs, resize, concurrent
-  channels, keepalive drop detection, and the required reverse route transport.
-- Streamlocal definitions exist in cbssh, but a high-level streamlocal forwarding
-  API has not been found. Prove it or reject it with a focused spike.
-- If cbssh cannot carry the route socket, compare an app-local TCP listener with a
-  host-side `ncat`/`socat` UNIX-to-TCP bridge against a small generic den loopback
-  route target. Do not start a new token/listener architecture by default.
-- termlib is the preferred terminal rendering candidate. Prove JNI loading on the
-  emulator ABI, resize, special keys, scrollback, and paste. Its README lists paste
-  as planned, so a fallback is required if the spike fails.
+- cbssh has public-key auth, strict host-key verification, exec PTYs, resize,
+  concurrent channels, and high-level TCP forwarding. Prove Android runtime
+  compatibility, especially Ktor networking. Its transport factory allows a
+  `java.net.Socket` fallback without changing the SSH protocol code.
+- cbssh keepalive sends one-way `SSH_MSG_IGNORE` and does not detect drops. The app
+  must bound `ping()` with a timeout and consume `disconnectedFlow` in its single
+  session controller.
+- Streamlocal forwarding is protocol definitions only in cbssh; the sshlib main
+  sources have no high-level API or channel dispatch. UNIX-socket forwarding needs
+  a library extension or a different route transport.
+- The leading route candidate is one SSH master per workspace, concurrent attach
+  channels, a cbssh remote TCP forward to an app-loopback `ClientRequest` server,
+  and a host-side `ncat`/`socat` UNIX-to-TCP bridge. Spike tool availability,
+  loopback binding, socket permissions, cleanup, and multiple simultaneous requests.
+  Compare a small cbssh streamlocal extension. Do not start a new den TCP
+  token/listener architecture by default.
+- termlib is the preferred terminal rendering candidate. Its README still lists
+  paste as planned, but the code implements bracketed paste. Prove that behavior,
+  JNI loading on the emulator ABI, resize, special keys, and scrollback. Its 1000
+  line scrollback limit is fixed in the current API.
 - Fallbacks are Termux reusable terminal libraries or a ConnectBot fork. Do not
   write a new SSH stack or VT parser.
 
@@ -159,19 +227,23 @@ the app around it:
 ### Host protocol tests
 
 - Missing tab, SSH, new-workspace, and plain workspace targets return `no-session`
-  and cause no process, screen, route, or journal side effects.
-- A stale `created` value returns `no-session`, including when a replacement with
-  the same name exists.
-- A matching name and `created` attaches the existing session and preserves route,
-  status, claim, and viewer behavior.
+  and cause no process, screen, route, viewer, or journal side effects.
+- A stale `created` or `pid` returns `no-session`, including when a replacement with
+  the same name exists. A matching name, `created`, and `pid` attaches only the
+  existing session and preserves route, status, claim, and viewer behavior.
+- `DetachViewer` is idempotent, removes only the exact session+route pair, never
+  kills the session, and cannot remove a newer attach with a fresh route nonce.
+- Routed restore with a live root or member viewer returns an error and causes no
+  host screen, tab, process, route, or journal side effects.
 - Old request fixtures still round-trip; old daemons fail closed in the app.
-- zmx attach-existing proves missing-session, stale-identity, correct-identity, and
-  replacement-during-attach cases. Existing zmx attach behavior remains unchanged.
+- `zmx attach --existing` proves missing-session, stale-created, stale-pid,
+  correct-identity, and replacement-during-attach cases. Its argv remains visible
+  to den procfs recovery. Existing zmx attach behavior remains unchanged.
 
 ### App tests
 
 - Group den rows by workspace and filter candidates against real zmx names.
-- Preserve name plus `created` across reconnect and reject ambiguous rows.
+- Preserve name plus `created` and `pid` across reconnect and reject ambiguous rows.
 - Quote every SSH remote command through one hardened construction path with
   hostile-input tests.
 - Own reconnect in one session controller; libraries and views do not start
@@ -183,17 +255,24 @@ the app around it:
 
 One VM runs the Android emulator and APK; the other runs the den integration peer.
 
-- Fresh list shows only real existing tabs and no synthesized attach candidate.
+- Fresh list shows the real root and tabs and no synthesized attach candidate.
+- Takeover keeps routed legs for the root and every member while rendering only the
+  selected tab. A command from the root or a background member cannot trigger
+  ClaimBack, auto-restore, or host drawing while its viewer is live.
 - Explicit attach shows the expected editor/process and accepts input/output.
-- Tab switch preserves each remote session name, `created`, and process identity.
+- Tab switch preserves every remote session name, `created`, `pid`, and process
+  identity. Only the selected leg renders and receives input.
 - Whole-workspace takeover follows the existing last-opener-owns behavior and does
   not open duplicate desktop windows or tabs.
 - Remote `ClientRequest` focus/close/tab notifications produce the proven local UI
-  behavior without app-initiated creation.
-- Explicit detach leaves the remote session alive; desktop ClaimBack works;
+  behavior without app-initiated creation. Routed restore is visibly refused.
+- Claim/attach failure compensation cleans exact routes and returns ownership
+  according to the existing host focus/ClaimBack path.
+- Explicit detach leaves every remote session alive; desktop ClaimBack works;
   reconnect refuses a stale identity and succeeds after a fresh list.
-- Network drop, emulator process death, and dend restart recover without duplicate
-  sessions or windows.
+- Network drop, emulator process death, and dend restart follow the documented
+  ownership and existing failover state without duplicate sessions or unintended
+  windows.
 - Non-LAN routes are rejected before connecting.
 
 ### Build and installation
@@ -208,8 +287,8 @@ One VM runs the Android emulator and APK; the other runs the den integration pee
 
 ## 7. Current gates
 
-- Explicit approval for the small zmx attach-existing branch.
+- Explicit approval for the small zmx attach `--existing` branch.
 - Verified VM SSH trust or an authorized out-of-band console path.
 - Explicit agreement to the official Android SDK terms before SDK download.
-- cbssh transport and termlib rendering spike results.
-- Final root-versus-tab takeover sequence and claim/attach failure-atomicity proof.
+- cbssh transport, reverse route bridge, and termlib rendering spike results.
+- Claim/attach compensation and routed-restore regression proof in the den VMs.

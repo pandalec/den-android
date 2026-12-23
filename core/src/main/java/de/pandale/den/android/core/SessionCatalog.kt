@@ -1,0 +1,53 @@
+package de.pandale.den.android.core
+
+data class SessionRow(
+    val name: String,
+    val kind: String,
+    val displayName: String,
+    val workspace: String?,
+    val created: Long,
+    val pid: Int,
+)
+
+data class SessionIdentity(
+    val name: String,
+    val created: Long,
+    val pid: Int,
+)
+
+data class TabSession(
+    val identity: SessionIdentity,
+    val workspace: String,
+    val displayName: String,
+) {
+    val title: String
+        get() = displayName.ifBlank { identity.name.substringAfter(':', identity.name) }
+}
+
+object SessionCatalog {
+    fun realTabs(rows: List<SessionRow>, zmxNames: Set<String>): List<TabSession> {
+        val candidates = rows.filter {
+            it.kind == "tab" && it.name in zmxNames && !it.workspace.isNullOrBlank()
+        }
+        return candidates.groupBy { it.name }.values.map { matches ->
+            val distinct = matches.distinct()
+            if (distinct.size != 1) {
+                throw IllegalArgumentException("ambiguous session ${matches.first().name}")
+            }
+            val row = distinct.single()
+            TabSession(
+                identity = SessionIdentity(row.name, row.created, row.pid),
+                workspace = checkNotNull(row.workspace),
+                displayName = row.displayName,
+            )
+        }.sortedWith(
+            compareBy<TabSession> { it.workspace }
+                .thenBy { it.title }
+                .thenBy { it.identity.name },
+        )
+    }
+
+    fun byWorkspace(tabs: List<TabSession>): Map<String, List<TabSession>> {
+        return tabs.groupBy { it.workspace }.toSortedMap()
+    }
+}

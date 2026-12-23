@@ -5,12 +5,35 @@ of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
 Current status, 2026-12-23: architecture and acceptance contract are being finalized.
-No APK, Android SDK installation, den change, zmx change, or device test has completed.
+The app scaffold and ten pure core tests exist. No APK, Android SDK installation,
+den change, zmx change, or device test has completed.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
 routed whole-workspace takeover, explicit attach/detach/reconnect, two-VM integration
 tests, and host/GitHub APK builds.
+
+## Current scaffold
+
+- `core` is pure Kotlin and contains real-tab filtering, session identity, workspace
+  grouping, and hardened shell quoting.
+- `app` is a minimal Compose activity. SSH, attach, takeover, and terminal rendering
+  are not implemented yet.
+- `.github/workflows/build.yml` runs core tests, app unit tests, lint, and a debug
+  APK build using the GitHub-hosted Android SDK.
+
+Verified on the host:
+
+```sh
+gradle :core:test --configure-on-demand
+```
+
+Result: 10 tests, 0 failures. The full APK command below still needs an Android SDK
+and has not run on the host:
+
+```sh
+gradle :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
 
 ## Historical plans
 
