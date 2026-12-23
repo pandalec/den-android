@@ -3,11 +3,12 @@
 Status: authoritative working scope, 2026-12-23. Den pid listing and
 attach-existing/detach-viewer daemon operations are implemented on
 `feat/android-attach-existing`; the live-viewed routed Restore guard has focused VM
-coverage. The app scaffold and thirty-four pure core tests pass, and repeated GitHub
-scaffold APK builds pass. Host CLI is implemented with the accepted den-only
-race; no zmx changes are planned. Android runtime spikes, app implementation, and
-device tests remain pending. SDK download is approved inside a new sustainable test
-VM requested for the right niri desktop.
+coverage. The app scaffold and 38 pure core tests pass, and repeated GitHub scaffold
+APK builds pass. Host CLI is implemented with the accepted den-only race; no zmx
+changes are planned. The headless den-d VM runs host builds and verifies the APK label
+`Den`. Android runtime spikes, app transport/controller/UI, and device tests remain
+pending. SDK provisioning is approved inside den-d; emulator system images and
+acceptance still need an explicit memory target.
 
 ## 1. Observable outcome
 
@@ -119,6 +120,12 @@ commands are hidden from root help and have direct subcommand help.
 The internal host CLI `attach-existing <session> <created> <pid>` and
 `detach-viewer <session> <route>` entry points carry the existing `DEN_ROUTE` and
 `DEN_CLIENT` context. Neither command exposes general remote exec.
+
+The Kotlin core now enumerates root-only and tab-only workspaces and requires a
+validated `ViewerRoute` for attach and detach commands. Attach commands set the exact
+`DEN_ROUTE` and `DEN_CLIENT` environment through `env`; detach uses the same route
+value. Den-d evidence `run.PWcOLl` records 38 passing core tests, lint, APK assembly,
+and `aapt2` verification of package `de.pandale.den.android` and label `Den`.
 
 ### 4.2 Accepted den-only handoff race
 
@@ -302,8 +309,9 @@ One VM runs the Android emulator and APK; the other runs the den integration pee
 
 ## 7. Current gates
 
-- A new sustainable Android test VM with verified SSH or console trust on the right
-  niri desktop. SDK terms are approved; installation stays inside that VM.
+- Headless den-d has verified SSH trust, static LAN addressing, idempotent SDK/Gradle
+  provisioning, and repeatable host builds. Emulator system images, AVD acceptance,
+  and the two-VM integration run still need an explicit memory target.
 - cbssh transport, reverse route bridge, and termlib rendering spike results.
 - Claim/attach compensation and remaining root/post-sweep routed-restore proof.
 - App-visible documentation of the accepted den-only handoff race.

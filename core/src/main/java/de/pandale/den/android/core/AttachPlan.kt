@@ -10,6 +10,12 @@ data class WorkspaceAttach(
 }
 
 object AttachPlan {
+    fun all(rows: List<SessionRow>, zmxNames: Set<String>): List<WorkspaceAttach> {
+        return SessionCatalog.workspaceNames(rows, zmxNames).map { workspace ->
+            forWorkspace(rows, zmxNames, workspace)
+        }
+    }
+
     fun forWorkspace(
         rows: List<SessionRow>,
         zmxNames: Set<String>,

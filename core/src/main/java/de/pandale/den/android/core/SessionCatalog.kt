@@ -53,6 +53,11 @@ object SessionCatalog {
         return tabs.groupBy { it.workspace }.toSortedMap()
     }
 
+    fun workspaceNames(rows: List<SessionRow>, zmxNames: Set<String>): List<String> {
+        val roots = candidateRows(rows, zmxNames) { it.kind == "workspace" }.map { it.name }
+        return (roots + realTabs(rows, zmxNames).map { it.workspace }).distinct().sorted()
+    }
+
     private fun candidateRows(
         rows: List<SessionRow>,
         zmxNames: Set<String>,

@@ -12,12 +12,15 @@ object DenCommand {
         return ShellQuote.command(listOf("den", "claim", workspace))
     }
 
-    fun attachExisting(identity: SessionIdentity): String {
+    fun attachExisting(identity: SessionIdentity, route: ViewerRoute): String {
         SessionName.requireValid(identity.name)
         require(identity.created > 0) { "created must be positive" }
         require(identity.pid > 0 && identity.pid <= 0xffffffffL) { "pid must be a positive u32" }
         return ShellQuote.command(
             listOf(
+                "env",
+                "DEN_ROUTE=${route.path}",
+                "DEN_CLIENT=${route.client}",
                 "den",
                 "attach-existing",
                 identity.name,
@@ -27,9 +30,8 @@ object DenCommand {
         )
     }
 
-    fun detachViewer(session: String, route: String): String {
+    fun detachViewer(session: String, route: ViewerRoute): String {
         SessionName.requireValid(session)
-        require(route.isNotEmpty()) { "route must not be empty" }
-        return ShellQuote.command(listOf("den", "detach-viewer", session, route))
+        return ShellQuote.command(listOf("den", "detach-viewer", session, route.path))
     }
 }

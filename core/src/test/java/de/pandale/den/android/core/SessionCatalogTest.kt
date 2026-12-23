@@ -89,4 +89,22 @@ class SessionCatalogTest {
         val result = SessionCatalog.realTabs(listOf(tab.copy(displayName = "")), setOf(tab.name))
         assertEquals("editor", result.single().title)
     }
+
+    @Test
+    fun workspaceNamesIncludeRootOnlyAndTabOnlyWorkspaces() {
+        val root = tab.copy(name = "workspace-one", kind = "workspace", workspace = null)
+        val tabOnly = tab.copy(
+            name = "workspace-two:editor",
+            workspace = "workspace-two",
+        )
+        val synthetic = root.copy(name = "workspace-empty", pid = 0)
+        val remote = root.copy(name = "workspace-remote", host = "example")
+        val rows = listOf(tabOnly, synthetic, remote, root, tab)
+        val names = rows.map { it.name }.toSet()
+
+        assertEquals(
+            listOf("workspace-one", "workspace-two"),
+            SessionCatalog.workspaceNames(rows, names),
+        )
+    }
 }

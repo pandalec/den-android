@@ -6,6 +6,11 @@ import org.junit.Test
 
 class DenCommandTest {
     private val identity = SessionIdentity("workspace-one:editor", 42, 1234)
+    private val route = ViewerRoute("/run/user/1000/den/client-ab12.sock", "android-1")
+
+    private fun attach(candidate: SessionIdentity): String {
+        return DenCommand.attachExisting(candidate, route)
+    }
 
     @Test
     fun buildsQueryClaimAndExistingSessionCommands() {
@@ -14,16 +19,31 @@ class DenCommandTest {
         assertEquals("'zmx' 'list' '--short'", DenCommand.zmxList())
         assertEquals("'den' 'claim' 'workspace-one'", DenCommand.claim("workspace-one"))
         assertEquals(
-            "'den' 'attach-existing' 'workspace-one:editor' '42' '1234'",
-            DenCommand.attachExisting(identity),
+            "'env' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
+                "'den' 'attach-existing' 'workspace-one:editor' '42' '1234'",
+            attach(identity),
         )
         assertEquals(
-            "'den' 'attach-existing' 'workspace-one:editor' '42' '4294967295'",
-            DenCommand.attachExisting(identity.copy(pid = 0xffffffffL)),
+            "'env' 'DEN_ROUTE=/run/user/1000/den/client-ab12.sock' 'DEN_CLIENT=android-1' " +
+                "'den' 'attach-existing' 'workspace-one:editor' '42' '4294967295'",
+            attach(identity.copy(pid = 0xffffffffL)),
         )
         assertEquals(
             "'den' 'detach-viewer' 'workspace-one:editor' '/run/user/1000/den route/a.sock'",
-            DenCommand.detachViewer(identity.name, "/run/user/1000/den route/a.sock"),
+            DenCommand.detachViewer(
+                identity.name,
+                ViewerRoute("/run/user/1000/den route/a.sock", "android-1"),
+            ),
+        )
+    }
+
+    @Test
+    fun quotesRouteEnvironmentAsOneArgument() {
+        val spaced = ViewerRoute("/run/user/1000/den route/a.sock", "android-1")
+        assertEquals(
+            "'env' 'DEN_ROUTE=/run/user/1000/den route/a.sock' 'DEN_CLIENT=android-1' " +
+                "'den' 'attach-existing' 'workspace-one:editor' '42' '1234'",
+            DenCommand.attachExisting(identity, spaced),
         )
     }
 
@@ -45,7 +65,7 @@ class DenCommandTest {
         for (name in invalid) {
             assertThrows(IllegalArgumentException::class.java) { DenCommand.claim(name) }
             assertThrows(IllegalArgumentException::class.java) {
-                DenCommand.attachExisting(identity.copy(name = name))
+                attach(identity.copy(name = name))
             }
         }
     }
@@ -61,19 +81,38 @@ class DenCommandTest {
         )
 
         for (candidate in invalid) {
+            assertThrows(IllegalArgumentException::class.java) { attach(candidate) }
+        }
+    }
+
+    @Test
+    fun rejectsInvalidViewerRoutes() {
+        val invalidPaths = listOf(
+            "",
+            "/",
+            "relative.sock",
+            "/tmp/",
+            "/tmp/a\u0000b",
+            "/tmp/a\nb",
+            "/" + "a".repeat(107),
+            "/" + "\u00e9".repeat(54),
+        )
+        for (path in invalidPaths) {
+            assertThrows(IllegalArgumentException::class.java) { ViewerRoute(path, "android-1") }
+        }
+
+        val invalidClients = listOf("", "bad client", "bad/client", "android\n", "andr\u00e9id")
+        for (client in invalidClients) {
             assertThrows(IllegalArgumentException::class.java) {
-                DenCommand.attachExisting(candidate)
+                ViewerRoute("/tmp/den.sock", client)
             }
         }
     }
 
     @Test
-    fun rejectsEmptyAndNulRoutes() {
-        assertThrows(IllegalArgumentException::class.java) {
-            DenCommand.detachViewer(identity.name, "")
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            DenCommand.detachViewer(identity.name, "/tmp/a\u0000b")
-        }
+    fun acceptsMaximumUnixSocketPathBytes() {
+        val path = "/" + "a".repeat(106)
+        assertEquals(107, path.toByteArray(Charsets.UTF_8).size)
+        assertEquals(path, ViewerRoute(path, "android-1").path)
     }
 }
