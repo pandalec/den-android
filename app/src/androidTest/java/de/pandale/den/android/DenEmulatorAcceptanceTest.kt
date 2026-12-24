@@ -296,7 +296,6 @@ class DenEmulatorAcceptanceTest {
         try {
             preferences.edit().putString(SharedPreferencesReconnectStore.REQUEST_KEY, "corrupt").commit()
             composeRule.activity.intent.putExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE, true)
-            composeRule.activity.viewModelStore.clear()
             composeRule.activityRule.scenario.recreate()
 
             assertTrue(

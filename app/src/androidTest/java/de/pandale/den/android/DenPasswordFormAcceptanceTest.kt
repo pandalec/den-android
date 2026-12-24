@@ -25,6 +25,7 @@ import de.pandale.den.android.ui.ConnectFieldError
 import de.pandale.den.android.ui.ConnectFormState
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -136,6 +137,7 @@ class DenPasswordFormAcceptanceTest {
             else -> throw AssertionError("unknown secure field: $label")
         }
         val input = composeRule.activity.findViewById<View>(inputId)
+        assertFalse("View state saving is enabled for $label", input.isSaveEnabled)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             assertEquals(View.IMPORTANT_FOR_AUTOFILL_NO, input.importantForAutofill)
         }

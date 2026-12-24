@@ -53,6 +53,8 @@ internal fun SensitiveTextField(
             factory = { context ->
                 SecureEditText(context, multiline).apply {
                     id = inputId
+                    // View restoration must not push stale secure text into a fresh ViewModel.
+                    isSaveEnabled = false
                     contentDescription = label
                     doAfterTextChanged { editable ->
                         if (!updatingFromState) {
