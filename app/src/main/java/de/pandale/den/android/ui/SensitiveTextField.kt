@@ -55,7 +55,9 @@ internal fun SensitiveTextField(
                     id = inputId
                     contentDescription = label
                     doAfterTextChanged { editable ->
-                        currentOnValueChange.value.invoke(editable?.toString().orEmpty())
+                        if (!updatingFromState) {
+                            currentOnValueChange.value.invoke(editable?.toString().orEmpty())
+                        }
                     }
                 }
             },
@@ -69,10 +71,7 @@ internal fun SensitiveTextField(
                     errorOutlineColor = colors.error.toArgb(),
                     error = isError,
                 )
-                if (view.text.toString() != value) {
-                    view.setText(value)
-                    view.setSelection(value.length)
-                }
+                view.setExternalText(value)
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -97,6 +96,8 @@ private class SecureEditText(
     private var focusedOutlineColor = Color.BLACK
     private var errorOutlineColor = Color.RED
     private var error = false
+    var updatingFromState = false
+        private set
 
     init {
         background = outline
@@ -125,6 +126,17 @@ private class SecureEditText(
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
         updateOutline()
+    }
+
+    fun setExternalText(value: String) {
+        if (text.toString() == value) return
+        updatingFromState = true
+        try {
+            setText(value)
+            setSelection(value.length)
+        } finally {
+            updatingFromState = false
+        }
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
