@@ -4,10 +4,13 @@ Native Android client for existing den workspaces over LAN. The host keeps owner
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
-Current status, 2026-12-24: version 0.2.0 keeps the existing-workspace and real-tab
+Current status, 2026-12-24: version 0.2.1 keeps the existing-workspace and real-tab
 scope. Sensitive SSH fields use native secure input without IME suggestions or
 personalized learning. Material 3 tabs route real keyboard input to the selected
-termlib emulator, including after tab switches and reconnects. Known hosts, the
+termlib emulator, including after tab switches and reconnects. The terminal stays
+usable above the IME and supports page gestures. Light, Dark, and System themes
+persist, a native tab overview selects tabs, and an Android Keystore encrypted
+record restores the selected workspace and tab after app restart. Known hosts, the
 extra-keys row, workspace refresh, and menu navigation remain part of the installed-
 APK acceptance suite. Physical phone acceptance, separate windows, creation, public
 visibility, and branch protection remain later approvals.
@@ -53,7 +56,8 @@ tests, and host/GitHub APK builds.
   reconnect closes and recreates emulators instead of reusing stale native state; a
   bounded raw buffer remains only as a fallback. Debug-only activities and androidTest
   cases exercise the real workflow, authentication, host-key acknowledgment, and
-  termlib proofs on the emulator. The manifest includes the Android Internet permission.
+  termlib proofs on the emulator. The manifest includes the Android Internet and
+  local-network permissions.
 - `:app:sshIntegrationTest` runs real key-based server tests separately, and
   `:app:sshPasswordIntegrationTest` runs the isolated password and host-key fixture.
   Neither is up-to-date. The default unit-test task excludes `*IntegrationTest`, and `.github/workflows/build.yml`
@@ -63,11 +67,11 @@ tests, and host/GitHub APK builds.
 ### Installed-APK VM integration
 
 `scripts/den_android_integration.py` installs the debug app and androidTest APKs,
-loads both test configurations, runs all 27 emulator tests including real Gboard
-input, pulls screenshots, and scans the evidence for private keys and password
-properties. The app must be debuggable so the runner can use `run-as`. The runner
-removes existing app and test packages first, so fresh installs and signing-key
-changes are supported.
+loads both test configurations, runs all 34 installed-APK checks (33 instrumentation
+tests plus real Gboard input), pulls screenshots, and scans the evidence for private
+keys and password properties. The app must be debuggable so the runner can use
+`run-as`. The runner removes existing app and test packages first, so fresh installs
+and signing-key changes are supported.
 
 Copy the two Python drivers, both APKs, and both properties files into den-e, then
 run from that directory:
@@ -118,7 +122,13 @@ transport first. Candidate den-c evidence `attach-ready-review4-workspace.log` r
 828 passed, 0 failed, and 3 ignored across 21 suites, followed by a successful build.
 All of this is host-JVM evidence, not Android runtime proof.
 
-## Current checkpoint
+## 0.2.1 verification gate
+
+The 0.2.1 release gate is 325 hermetic tests, 18 key-based real SSH tests, 3 isolated
+password tests, and the 34 installed-APK checks above. Every gate must pass against
+the exact release source before the version is tagged and published.
+
+## Historical checkpoints
 
 Den-d evidence `run.JkeHIG` records 290 hermetic tests with zero failures, errors or
 skips across 24 XML files, followed by lint and both APK assemblies. The tested
