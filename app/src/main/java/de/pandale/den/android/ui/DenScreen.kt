@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -353,24 +354,26 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
             val terminal = viewModel.terminalFor(state.selectedTab)
             if (terminal != null) {
                 val context = LocalContext.current
-                Terminal(
-                    terminalEmulator = terminal,
-                    modifier = Modifier.fillMaxSize(),
-                    keyboardEnabled = true,
-                    showSoftKeyboard = true,
-                    modifierManager = viewModel.modifiers,
-                    onImeVisibilityChanged = { visible -> imeVisible = visible },
-                    onPasteRequest = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        val clip = clipboard.primaryClip
-                        val text = if (clip != null && clip.itemCount > 0) {
-                            clip.getItemAt(0).coerceToText(context).toString()
-                        } else {
-                            ""
-                        }
-                        viewModel.pasteTerminalInput(state.selectedTab, text)
-                    },
-                )
+                key(terminal) {
+                    Terminal(
+                        terminalEmulator = terminal,
+                        modifier = Modifier.fillMaxSize(),
+                        keyboardEnabled = true,
+                        showSoftKeyboard = true,
+                        modifierManager = viewModel.modifiers,
+                        onImeVisibilityChanged = { visible -> imeVisible = visible },
+                        onPasteRequest = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            val clip = clipboard.primaryClip
+                            val text = if (clip != null && clip.itemCount > 0) {
+                                clip.getItemAt(0).coerceToText(context).toString()
+                            } else {
+                                ""
+                            }
+                            viewModel.pasteTerminalInput(state.selectedTab, text)
+                        },
+                    )
+                }
             } else {
                 val scrollState = rememberScrollState()
                 LaunchedEffect(state.outputText) {

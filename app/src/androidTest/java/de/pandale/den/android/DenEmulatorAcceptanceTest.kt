@@ -2,13 +2,19 @@ package de.pandale.den.android
 
 import android.graphics.Bitmap
 import android.util.Base64
+import android.util.Log
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.pandale.den.android.core.AttachLeg
@@ -42,6 +48,7 @@ import org.junit.runner.RunWith
 
 private const val CONFIG_FILE_NAME = "den-e2e.properties"
 private const val EVIDENCE_DIR_NAME = "den-e2e-evidence"
+private const val IME_LOG_TAG = "DenIme"
 // Value mirrors VTERM_KEY_ENTER in libvterm vterm_keycodes.h; a wrong value dispatches the wrong key.
 private const val KEY_ENTER = 1
 
@@ -252,6 +259,86 @@ class DenEmulatorAcceptanceTest {
         }
     }
 
+    @Test
+    fun terminalInputFollowsSelectedTabThroughAndroidIme() {
+        val workspace = "android-emulator-ime-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(
+                setOf(workspace, "$workspace:editor"),
+                attached.tabs.map { tab -> tab.session }.toSet(),
+            )
+
+            val editorSession = "$workspace:editor"
+            val rootTitle = attached.tabs.single { tab -> tab.session == workspace }.title
+            clickTab(rootTitle)
+            awaitState { it.selectedTab == workspace && !it.busy }
+            focusTerminal()
+            Log.i(IME_LOG_TAG, "ROOT_FOCUSED")
+            awaitState(60_000) { it.outputText.split("rootimeok").size >= 3 }
+
+            val tabTitle = attached.tabs.single { tab -> tab.session == editorSession }.title
+            clickTab(tabTitle)
+            awaitState { it.selectedTab == editorSession && !it.busy }
+            focusTerminal()
+            Log.i(IME_LOG_TAG, "TAB_FOCUSED")
+            awaitState(60_000) { it.outputText.split("tabimeok").size >= 3 }
+
+            val previousEmulator = viewModel.terminalFor(editorSession)
+                ?: throw AssertionError("no termlib emulator for $editorSession")
+            viewModel.reconnect()
+            val restored = awaitState(90_000) {
+                !it.busy && it.page == DenPage.ATTACHED && it.selectedTab == editorSession &&
+                    viewModel.terminalFor(editorSession) !== previousEmulator
+            }
+            assertNull(restored.errorText)
+            assertNull(restored.connectError)
+            focusTerminal()
+            Log.i(IME_LOG_TAG, "RECONNECT_FOCUSED")
+            awaitState(60_000) { it.outputText.split("reconnectok").size >= 3 }
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    private fun clickTab(title: String) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (composeRule.onAllNodesWithText(title, useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        ) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError("tab title did not compose: $title")
+            }
+            Thread.sleep(50)
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText(title, useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun focusTerminal() {
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            click(Offset(center.x, center.y))
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(500)
+    }
+
     private fun typeText(emulator: TerminalEmulator, text: String) {
         for (character in text) {
             emulator.dispatchCharacter(0, character.code)
@@ -383,6 +470,26 @@ class DenEmulatorAcceptanceTest {
             transport.exec(
                 ShellQuote.command(
                     listOf("zmx", "set", "$workspace:$tab", "kind=tab", "workspace=$workspace", "tab=$tab"),
+                ),
+            ).requireSuccess()
+        }
+    }
+
+    private suspend fun createShellTabs(
+        transport: FixtureTransport,
+        workspace: String,
+        tabs: List<String>,
+    ) {
+        val names = listOf(workspace) + tabs.map { tab -> "$workspace:$tab" }
+        transport.exec(ShellQuote.command(listOf("zmx", "kill") + names + "--force"))
+        transport.exec(ShellQuote.command(listOf("zmx", "run", workspace, "-d", "sh"))).requireSuccess()
+        transport.exec(ShellQuote.command(listOf("zmx", "set", workspace, "kind=workspace"))).requireSuccess()
+        for (tab in tabs) {
+            val name = "$workspace:$tab"
+            transport.exec(ShellQuote.command(listOf("zmx", "run", name, "-d", "sh"))).requireSuccess()
+            transport.exec(
+                ShellQuote.command(
+                    listOf("zmx", "set", name, "kind=tab", "workspace=$workspace", "tab=$tab"),
                 ),
             ).requireSuccess()
         }
