@@ -41,6 +41,10 @@
     <string name="menu_actions">Workspace actions</string>
     <string name="menu_reconnect">Reconnect</string>
     <string name="menu_disconnect">Disconnect</string>
+    <string name="tab_overview">Tab overview</string>
+    <string name="tab_overview_title">Tabs</string>
+    <string name="tab_overview_open">Open tab %1$s</string>
+    <string name="tab_overview_selected">Selected</string>
     <string name="attached_error">Error: %1$s</string>
     <string name="close_requested_notice">Host requested close for %1$s; detached locally.</string>
     <string name="busy">Working...</string>

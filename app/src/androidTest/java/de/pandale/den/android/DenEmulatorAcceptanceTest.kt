@@ -595,6 +595,63 @@ class DenEmulatorAcceptanceTest {
     }
 
     @Test
+    fun tabOverviewSelectsTabDismissesAndRoutesInput() {
+        val workspace = "android-emulator-overview-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        val editorSession = "$workspace:editor"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val editorTitle = attached.tabs.single { it.session == editorSession }.title
+            val rootTitle = attached.tabs.single { it.session == workspace }.title
+            clickTab(rootTitle)
+            awaitState { it.selectedTab == workspace && !it.busy }
+
+            composeRule.onNodeWithContentDescription("Tab overview").performClick()
+            composeRule.onNodeWithText("Tabs").assertIsDisplayed()
+            composeRule.onNodeWithContentDescription("Selected").assertIsDisplayed()
+
+            composeRule.onNodeWithContentDescription("Open tab $editorTitle").performClick()
+            awaitState { it.selectedTab == editorSession && !it.busy }
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithText("Tabs", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+            }
+            val emulator = viewModel.terminalFor(editorSession)
+                ?: throw AssertionError("no termlib emulator for $editorSession")
+            typeText(emulator, "printf 'OVERVIEW_%s\\n' OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("OVERVIEW_OK") }
+            captureScreenshot("shot-tab-overview-selected.png")
+
+            composeRule.onNodeWithContentDescription("Tab overview").performClick()
+            composeRule.onNodeWithText("Tabs").assertIsDisplayed()
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithText("Tabs", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+            }
+            assertEquals(editorSession, viewModel.state.value.selectedTab)
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
     fun terminalInputFollowsSelectedTabThroughAndroidIme() {
         val workspace = "android-emulator-ime-${System.currentTimeMillis()}"
         val tabs = listOf("editor")
@@ -894,7 +951,10 @@ class DenEmulatorAcceptanceTest {
 
     private fun captureScreenshot(name: String) {
         composeRule.waitForIdle()
-        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        saveScreenshot(composeRule.onRoot().captureToImage().asAndroidBitmap(), name)
+    }
+
+    private fun saveScreenshot(image: Bitmap, name: String) {
         val directory = File(externalFilesDir(), EVIDENCE_DIR_NAME)
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw IllegalStateException("cannot create evidence dir: ${directory.absolutePath}")

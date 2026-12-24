@@ -24,6 +24,7 @@ SUITES = [
     ("workflow-keyboard-insets", f"{WORKFLOW}#keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows", 1),
     ("workflow-page-gestures", f"{WORKFLOW}#terminalPageGesturesReachRemoteApplication", 1),
     ("workflow-menu-workspaces-refresh", f"{WORKFLOW}#menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace", 1),
+    ("workflow-tab-overview", f"{WORKFLOW}#tabOverviewSelectsTabDismissesAndRoutesInput", 1),
     ("termlib", "de.pandale.den.android.DenTermlibEmulatorTest", 5),
     ("password-form", "de.pandale.den.android.DenPasswordFormAcceptanceTest", 7),
     ("known-hosts", "de.pandale.den.android.DenKnownHostAcceptanceTest", 1),
