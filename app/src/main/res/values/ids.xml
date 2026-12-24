@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="connect_private_key_input" type="id" />
+    <item name="connect_passphrase_input" type="id" />
+    <item name="connect_password_input" type="id" />
+</resources>

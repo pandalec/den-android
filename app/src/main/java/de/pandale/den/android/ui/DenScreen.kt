@@ -43,7 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.pandale.den.android.R
@@ -150,37 +149,35 @@ private fun ConnectPage(
         }
         when (state.form.authMethod) {
             ConnectAuthMethod.PRIVATE_KEY -> {
-                OutlinedTextField(
+                SensitiveTextField(
                     value = state.form.privateKey,
                     onValueChange = viewModel::onPrivateKeyChange,
-                    label = { Text(stringResource(R.string.connect_private_key)) },
-                    minLines = 4,
+                    label = stringResource(R.string.connect_private_key),
+                    inputId = R.id.connect_private_key_input,
+                    multiline = true,
                     enabled = !state.busy,
                     isError = state.form.errors.containsKey(ConnectField.PRIVATE_KEY),
                     supportingText = { FieldErrorText(state.form.errors, ConnectField.PRIVATE_KEY) },
-                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                SensitiveTextField(
                     value = state.form.passphrase,
                     onValueChange = viewModel::onPassphraseChange,
-                    label = { Text(stringResource(R.string.connect_passphrase)) },
-                    singleLine = true,
+                    label = stringResource(R.string.connect_passphrase),
+                    inputId = R.id.connect_passphrase_input,
                     enabled = !state.busy,
-                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             ConnectAuthMethod.PASSWORD -> {
-                OutlinedTextField(
+                SensitiveTextField(
                     value = state.form.password,
                     onValueChange = viewModel::onPasswordChange,
-                    label = { Text(stringResource(R.string.connect_password)) },
-                    singleLine = true,
+                    label = stringResource(R.string.connect_password),
+                    inputId = R.id.connect_password_input,
                     enabled = !state.busy,
                     isError = state.form.errors.containsKey(ConnectField.PASSWORD),
                     supportingText = { FieldErrorText(state.form.errors, ConnectField.PASSWORD) },
-                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
