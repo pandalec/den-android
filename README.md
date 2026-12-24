@@ -78,6 +78,32 @@ tests, and host/GitHub APK builds.
   runs the hermetic core/app tests, lint, and both debug APK builds using the
   GitHub-hosted Android SDK.
 
+### Installed-APK VM integration
+
+`scripts/den_android_integration.py` installs the debug app and androidTest APKs,
+loads both test configurations, runs all 24 emulator tests including real Gboard
+input, pulls screenshots, and scans the evidence for private keys and password
+properties. The app must be debuggable so the runner can use `run-as`.
+
+Copy the two Python drivers, both APKs, and both properties files into den-e, then
+run from that directory:
+
+```sh
+python3 den_android_integration.py \
+  --adb "$HOME/android-sdk/platform-tools/adb" \
+  --app-apk app-debug.apk \
+  --test-apk app-debug-androidTest.apk \
+  --config den-e2e.properties \
+  --password-config den-password-e2e.properties \
+  --ime-driver den_android_ime_test.py \
+  --evidence "$HOME/den-android-emulator-target/integration-evidence"
+```
+
+`scripts/den_password_fixture.py` provisions the isolated password sshd only inside
+den-d. It writes `fixture.env` and `den-password-e2e.properties` without printing
+the synthetic password. Pass `--stop` with the same `--directory` to stop only that
+fixture process.
+
 Previous transport checkpoint, verified inside den-d in evidence `run.cBgXm6` using
 separate test, lint, and assemble invocations:
 
