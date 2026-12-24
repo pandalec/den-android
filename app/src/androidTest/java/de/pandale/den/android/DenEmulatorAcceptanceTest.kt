@@ -372,7 +372,10 @@ class DenEmulatorAcceptanceTest {
                 runBlocking { readWorkspace(current, workspace, tabs.size + 1) }.legs,
             )
 
-            runBlocking { createWorkspace(current, refreshWorkspace, emptyList()) }
+            runBlocking {
+                createWorkspace(current, refreshWorkspace, emptyList())
+                readWorkspace(current, refreshWorkspace, 1)
+            }
             composeRule.onNodeWithText("Refresh", useUnmergedTree = true).performClick()
             val refreshed = awaitState {
                 !it.busy && it.workspaces.any { row -> row.name == refreshWorkspace }
