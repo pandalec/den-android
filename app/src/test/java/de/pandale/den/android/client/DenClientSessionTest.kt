@@ -540,8 +540,11 @@ class DenClientSessionTest {
                 "exec:${DenCommand.list()}",
                 "exec:${DenCommand.zmxList()}",
                 "exec:${DenCommand.claim(WORKSPACE)}",
+                "exec:${DenCommand.detachAllClients(ROOT.name)}",
                 "attach:${ROOT.name}",
+                "exec:${DenCommand.detachAllClients(ALPHA.name)}",
                 "attach:${ALPHA.name}",
+                "exec:${DenCommand.detachAllClients(EDITOR.name)}",
                 "attach:${EDITOR.name}",
             ),
             transport.events,
@@ -1044,6 +1047,61 @@ class DenClientSessionTest {
     }
 
     @Test
+    fun releaseWorkspaceKeepsSessionUsableForListingAndNewTakeover() = runSessionTest {
+        val transport = FakeTransport()
+        val listener = RecordingListener()
+        val session = newSession(transport, listener, nonceSequence(NONCE_ONE, NONCE_TWO))
+        val route = session.createRoute()
+        session.takeover(WORKSPACE, route)
+        val bridge = transport.bridges.single()
+        transport.events.clear()
+
+        session.releaseWorkspace()
+
+        assertEquals(
+            listOf(
+                "close:${EDITOR.name}",
+                "close:${ALPHA.name}",
+                "close:${ROOT.name}",
+                "exec:${DenCommand.detachViewer(EDITOR.name, route)}",
+                "exec:${DenCommand.detachViewer(ALPHA.name, route)}",
+                "exec:${DenCommand.detachViewer(ROOT.name, route)}",
+            ),
+            transport.events,
+        )
+        assertTrue(transport.legs.all { it.closed })
+        assertTrue(bridge.closed)
+        assertEquals(0, transport.closeCount)
+        assertNull(session.state())
+        assertTrue(listener.routeClosed.isEmpty())
+
+        val workspaces = session.listWorkspaces()
+        assertEquals(listOf(WORKSPACE, "workspace-two"), workspaces.map { it.workspace })
+
+        val newRoute = session.createRoute()
+        val state = session.takeover(WORKSPACE, newRoute)
+        assertEquals(3, state.attachedCount)
+        assertEquals(0, transport.closeCount)
+
+        session.detach()
+        assertEquals(1, transport.closeCount)
+    }
+
+    @Test
+    fun releaseWorkspaceWithoutTakeoverIsNoOp() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+
+        session.releaseWorkspace()
+
+        assertEquals(0, transport.events.size)
+        assertEquals(0, transport.closeCount)
+        assertNull(session.state())
+        session.detach()
+        assertEquals(1, transport.closeCount)
+    }
+
+    @Test
     fun reconnectStartsFreshRouteOnNewTransportAndCleansOldGeneration() = runSessionTest {
         val oldTransport = FakeTransport()
         val listener = RecordingListener()
@@ -1069,8 +1127,11 @@ class DenClientSessionTest {
                 "exec:${DenCommand.ping()}",
                 "exec:${DenCommand.list()}",
                 "exec:${DenCommand.zmxList()}",
+                "exec:${DenCommand.detachAllClients(ROOT.name)}",
                 "attach:${ROOT.name}",
+                "exec:${DenCommand.detachAllClients(ALPHA.name)}",
                 "attach:${ALPHA.name}",
+                "exec:${DenCommand.detachAllClients(EDITOR.name)}",
                 "attach:${EDITOR.name}",
             ),
             newTransport.events,

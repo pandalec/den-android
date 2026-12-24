@@ -14,6 +14,8 @@
     <string name="connect_host_key_help">Leave blank to use a remembered key or acknowledge on first use. After legitimate rotation, paste the new key to replace it.</string>
     <string name="connect_passphrase">Private-key passphrase (optional)</string>
     <string name="connect_button">Connect</string>
+    <string name="known_hosts_title">Known hosts</string>
+    <string name="known_host_delete">Remove</string>
     <string name="host_key_prompt_title">Acknowledge server host key</string>
     <string name="host_key_prompt_endpoint">Server: %1$s port %2$d</string>
     <string name="host_key_prompt_type">Key type: %1$s</string>
@@ -31,17 +33,10 @@
     <string name="workspace_takeover">Takeover</string>
     <string name="workspaces_refresh">Refresh</string>
     <string name="workspaces_disconnect">Disconnect</string>
-    <string name="attached_title">Attached: %1$s</string>
-    <string name="attached_count">Attached legs: %1$d</string>
-    <string name="attached_detach">Detach</string>
-    <string name="attached_reconnect">Reconnect</string>
-    <string name="attached_status">Status: %1$s</string>
-    <string name="attached_notify">Notify: %1$s</string>
+    <string name="menu_workspaces">Workspaces</string>
+    <string name="menu_reconnect">Reconnect</string>
+    <string name="menu_disconnect">Disconnect</string>
     <string name="attached_error">Error: %1$s</string>
-    <string name="clipboard_notice">Clipboard event received (%1$s); not installed on the Android clipboard.</string>
     <string name="close_requested_notice">Host requested close for %1$s; detached locally.</string>
-    <string name="output_preview_label">Raw output preview (interim; not a finished VT terminal)</string>
-    <string name="input_label">Input line</string>
-    <string name="input_send">Send</string>
     <string name="busy">Working...</string>
 </resources>

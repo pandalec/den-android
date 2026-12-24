@@ -241,8 +241,8 @@ class DenEmulatorAcceptanceTest {
             val deadline = System.currentTimeMillis() + 30_000
             var resized = false
             while (System.currentTimeMillis() < deadline && !resized) {
-                viewModel.onInputLineChange("stty size")
-                viewModel.sendInput()
+                typeText(emulator, "stty size")
+                emulator.dispatchKey(0, KEY_ENTER)
                 Thread.sleep(1500)
                 resized = viewModel.state.value.outputText.contains("33 101")
             }

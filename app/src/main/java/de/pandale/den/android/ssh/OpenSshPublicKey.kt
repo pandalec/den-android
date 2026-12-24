@@ -5,6 +5,8 @@ import org.connectbot.sshlib.PublicKey
 object OpenSshPublicKey {
     private const val MAX_ALGORITHM_LENGTH = 64
     private const val MAX_INPUT_CHARS = 16 * 1024
+    private const val BASE64_ALPHABET =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
     fun parse(text: String): PublicKey {
         require(text.length <= MAX_INPUT_CHARS && text.isNotEmpty() && text.all { it in ' '..'~' }) {
@@ -17,6 +19,30 @@ object OpenSshPublicKey {
         val encoded = decodeBase64(tokens[1])
         require(encoded.isNotEmpty()) { "SSH public key is empty" }
         return PublicKey(algorithm, encoded)
+    }
+
+    fun format(key: PublicKey): String {
+        require(key.type.isNotBlank() && key.encoded.isNotEmpty()) { "SSH public key is empty" }
+        return key.type + " " + encodeBase64(key.encoded)
+    }
+
+    private fun encodeBase64(data: ByteArray): String {
+        val result = StringBuilder((data.size + 2) / 3 * 4)
+        var index = 0
+        while (index < data.size) {
+            val remaining = data.size - index
+            val first = data[index].toInt() and 0xff
+            val second = if (remaining > 1) data[index + 1].toInt() and 0xff else 0
+            val third = if (remaining > 2) data[index + 2].toInt() and 0xff else 0
+            result.append(BASE64_ALPHABET[first shr 2])
+            result.append(BASE64_ALPHABET[((first and 0x03) shl 4) or (second shr 4)])
+            result.append(
+                if (remaining > 1) BASE64_ALPHABET[((second and 0x0f) shl 2) or (third shr 6)] else '=',
+            )
+            result.append(if (remaining > 2) BASE64_ALPHABET[third and 0x3f] else '=')
+            index += 3
+        }
+        return result.toString()
     }
 
     private fun isAlgorithm(text: String): Boolean {

@@ -188,6 +188,22 @@ class OpenSshPublicKeyTest {
         }
     }
 
+    @Test
+    fun formatMatchesJavaBase64AndRoundTrips() {
+        for (size in 1..96) {
+            val wire = ByteArray(size) { index -> (index * 31 + size).toByte() }
+            val key = OpenSshPublicKey.parse(
+                "ssh-ed25519 " + Base64.getEncoder().encodeToString(wire),
+            )
+            val expected = "ssh-ed25519 " + Base64.getEncoder().encodeToString(wire)
+
+            val formatted = OpenSshPublicKey.format(key)
+
+            assertEquals("size $size", expected, formatted)
+            assertEquals("size $size", key, OpenSshPublicKey.parse(formatted))
+        }
+    }
+
     private fun assertRejected(text: String) {
         assertThrows(text, IllegalArgumentException::class.java) {
             OpenSshPublicKey.parse(text)

@@ -157,6 +157,94 @@ class WorkspaceControllerTest {
     }
 
     @Test
+    fun takeoverDetachesExistingClientsBeforeEachAttach() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+
+        controller.takeover(WORKSPACE, ROUTE)
+
+        val claimIndex = transport.events.indexOf("exec:${DenCommand.claim(WORKSPACE)}")
+        assertEquals(
+            listOf(
+                "exec:${DenCommand.claim(WORKSPACE)}",
+                "exec:${DenCommand.detachAllClients(ROOT.name)}",
+                "attach:${ROOT.name}",
+                "exec:${DenCommand.detachAllClients(ALPHA.name)}",
+                "attach:${ALPHA.name}",
+                "exec:${DenCommand.detachAllClients(EDITOR.name)}",
+                "attach:${EDITOR.name}",
+            ),
+            transport.events.subList(claimIndex, claimIndex + 7),
+        )
+    }
+
+    @Test
+    fun detachAllClientsFailureAbortsTakeoverBeforeAttach() {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        transport.failExec = DenCommand.detachAllClients(ALPHA.name)
+
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+        }
+
+        assertEquals("exec failure", error.message)
+        runBlocking {
+            assertNull(controller.state())
+            assertEquals(listOf(ROOT), transport.attachIdentities)
+            assertEquals(1, transport.closeCount)
+        }
+    }
+
+    @Test
+    fun releaseWorkspaceKeepsTransportAndAllowsNewTakeover() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        transport.events.clear()
+
+        controller.releaseWorkspace()
+
+        assertEquals(
+            listOf(
+                "close:${EDITOR.name}",
+                "close:${ALPHA.name}",
+                "close:${ROOT.name}",
+                "exec:${DenCommand.detachViewer(EDITOR.name, ROUTE)}",
+                "exec:${DenCommand.detachViewer(ALPHA.name, ROUTE)}",
+                "exec:${DenCommand.detachViewer(ROOT.name, ROUTE)}",
+            ),
+            transport.events,
+        )
+        assertNull(controller.state())
+        assertEquals(0, transport.closeCount)
+        assertTrue(transport.legs.all { it.closed })
+
+        val workspaces = controller.listWorkspaces()
+        assertEquals(listOf(WORKSPACE, "workspace-two"), workspaces.map { it.workspace })
+
+        val state = controller.takeover(WORKSPACE, ROUTE_TWO)
+        assertEquals(ROUTE_TWO, state.route)
+        assertEquals(3, state.attachedCount)
+        assertEquals(0, transport.closeCount)
+
+        controller.detach()
+        assertEquals(1, transport.closeCount)
+    }
+
+    @Test
+    fun releaseWorkspaceWithoutAttachmentIsNoOp() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+
+        controller.releaseWorkspace()
+
+        assertEquals(0, transport.events.size)
+        assertEquals(0, transport.closeCount)
+        assertNull(controller.state())
+    }
+
+    @Test
     fun attachFailureCompensatesAttemptedLegsAndPreservesCause() {
         val transport = FakeTransport()
         val controller = WorkspaceController(transport)
@@ -270,7 +358,8 @@ class WorkspaceControllerTest {
         assertEquals(EDITOR.name, state.selected.identity.name)
         assertEquals(3, state.attachedCount)
         assertEquals(
-            listOf(DenCommand.ping(), DenCommand.list(), DenCommand.zmxList()),
+            listOf(DenCommand.ping(), DenCommand.list(), DenCommand.zmxList()) +
+                listOf(ROOT, ALPHA, EDITOR).map { DenCommand.detachAllClients(it.name) },
             fresh.execCommands,
         )
         assertEquals(listOf(ROOT, ALPHA, EDITOR), fresh.attachIdentities)
@@ -321,13 +410,14 @@ class WorkspaceControllerTest {
         val claimIndex = fresh.events.indexOf("exec:${DenCommand.claim(WORKSPACE)}")
         assertEquals(
             listOf(
-                "attach:${ROOT.name}",
+                "exec:${DenCommand.detachAllClients(ALPHA.name)}",
                 "attach:${ALPHA.name}",
                 "exec:${DenCommand.claim(WORKSPACE)}",
                 "attach:${ALPHA.name}",
+                "exec:${DenCommand.detachAllClients(EDITOR.name)}",
                 "attach:${EDITOR.name}",
             ),
-            fresh.events.subList(claimIndex - 2, claimIndex + 3),
+            fresh.events.subList(claimIndex - 2, claimIndex + 4),
         )
         assertEquals(0, fresh.closeCount)
     }

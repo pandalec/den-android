@@ -79,6 +79,7 @@ class WorkspaceController(
             transport.exec(DenCommand.claim(workspace)).requireSuccess()
             for (identity in fresh.legs) {
                 attempted += identity
+                transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
                 val leg = transport.attach(DenCommand.attachExisting(identity, route), identity)
                 legs += leg
             }
@@ -135,6 +136,7 @@ class WorkspaceController(
             var claimed = false
             for (identity in fresh.legs) {
                 attempted += identity
+                transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
                 while (true) {
                     try {
                         val leg = transport.attach(DenCommand.attachExisting(identity, route), identity)
@@ -184,6 +186,7 @@ class WorkspaceController(
         try {
             for (identity in missing) {
                 attemptedNew += identity
+                transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
                 addedLegs += transport.attach(DenCommand.attachExisting(identity, route), identity)
             }
         } catch (error: Throwable) {
@@ -231,6 +234,33 @@ class WorkspaceController(
         withContext(NonCancellable) {
             withLock { detachLocked() }
         }
+    }
+
+    suspend fun releaseWorkspace() {
+        withContext(NonCancellable) {
+            withLock { releaseWorkspaceLocked() }
+        }
+    }
+
+    private suspend fun releaseWorkspaceLocked() {
+        val route = currentRoute ?: return
+        var failure: Throwable? = null
+        for (leg in legs.asReversed()) {
+            try {
+                leg.close()
+            } catch (error: Throwable) {
+                failure = record(failure, error)
+            }
+        }
+        for (identity in attempted.asReversed()) {
+            try {
+                transport.exec(DenCommand.detachViewer(identity.name, route)).requireSuccess()
+            } catch (error: Throwable) {
+                failure = record(failure, error)
+            }
+        }
+        reset()
+        failure?.let { throw it }
     }
 
     private suspend fun detachLocked() {

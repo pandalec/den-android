@@ -498,6 +498,15 @@ class DenClientSession internal constructor(
         }
     }
 
+    suspend fun releaseWorkspace() = withLock {
+        checkOpen()
+        val running = currentRoute ?: return@withLock
+        currentRoute = null
+        activeGeneration = 0L
+        stopRouteLocked(running)
+        controller.releaseWorkspace()
+    }
+
     suspend fun close() = detach()
 
     private fun checkOpen() {

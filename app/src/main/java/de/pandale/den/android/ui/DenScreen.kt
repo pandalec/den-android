@@ -1,6 +1,8 @@
 package de.pandale.den.android.ui
 
 import android.content.ClipboardManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +20,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -27,11 +33,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.pandale.den.android.R
 import org.connectbot.terminal.Terminal
@@ -67,6 +79,21 @@ private fun ConnectPage(
             text = stringResource(R.string.connect_title),
             style = MaterialTheme.typography.headlineSmall,
         )
+        if (state.knownHosts.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.known_hosts_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            state.knownHosts.forEach { entry ->
+                KnownHostRow(
+                    entry = entry,
+                    enabled = !state.busy,
+                    onSelect = { viewModel.selectKnownHost(entry) },
+                    onDelete = { viewModel.deleteKnownHost(entry) },
+                )
+            }
+            HorizontalDivider()
+        }
         Text(
             text = stringResource(R.string.connect_handoff_notice),
             style = MaterialTheme.typography.bodySmall,
@@ -217,6 +244,46 @@ private fun ConnectPage(
 }
 
 @Composable
+private fun KnownHostRow(
+    entry: KnownHost,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onSelect)
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${entry.host}:${entry.port}",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${entry.username} - ${stringResource(entry.authMethod.labelRes())}",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                onClick = onDelete,
+                enabled = enabled,
+            ) {
+                Text(stringResource(R.string.known_host_delete))
+            }
+        }
+    }
+}
+
+@Composable
 private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
     Column(
         modifier = modifier
@@ -275,126 +342,163 @@ private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier:
 
 @Composable
 private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.attached_title, state.workspace.orEmpty()),
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        Text(text = stringResource(R.string.attached_count, state.attachedCount))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = viewModel::detach, enabled = !state.busy) {
-                Text(stringResource(R.string.attached_detach))
-            }
-            OutlinedButton(onClick = viewModel::reconnect, enabled = !state.busy) {
-                Text(stringResource(R.string.attached_reconnect))
-            }
-        }
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    var imeVisible by remember { mutableStateOf(false) }
+    Column(modifier = modifier.fillMaxSize()) {
+        AttachedTabBar(state, viewModel)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            state.tabs.forEach { tab ->
-                val selected = tab.session == state.selectedTab
-                Button(
-                    onClick = { viewModel.selectTab(tab.session) },
-                    enabled = !state.busy,
-                    colors = if (selected) {
-                        ButtonDefaults.buttonColors()
-                    } else {
-                        ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            val terminal = viewModel.terminalFor(state.selectedTab)
+            if (terminal != null) {
+                val context = LocalContext.current
+                Terminal(
+                    terminalEmulator = terminal,
+                    modifier = Modifier.fillMaxSize(),
+                    keyboardEnabled = true,
+                    showSoftKeyboard = true,
+                    modifierManager = viewModel.modifiers,
+                    onImeVisibilityChanged = { visible -> imeVisible = visible },
+                    onPasteRequest = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        val clip = clipboard.primaryClip
+                        val text = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0).coerceToText(context).toString()
+                        } else {
+                            ""
+                        }
+                        viewModel.pasteTerminalInput(state.selectedTab, text)
                     },
+                )
+            } else {
+                val scrollState = rememberScrollState()
+                LaunchedEffect(state.outputText) {
+                    scrollState.scrollTo(scrollState.maxValue)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState),
                 ) {
-                    Text(tab.title)
+                    Text(
+                        text = state.outputText,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
-        }
-        if (state.statusText != null) {
-            Text(stringResource(R.string.attached_status, state.statusText))
-        }
-        if (state.notifyText != null) {
-            Text(stringResource(R.string.attached_notify, state.notifyText))
-        }
-        if (state.errorText != null) {
-            Text(
-                text = stringResource(R.string.attached_error, state.errorText),
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        if (state.clipboardMime != null) {
-            Text(stringResource(R.string.clipboard_notice, state.clipboardMime))
-        }
-        if (state.closeRequestedWorkspace != null) {
-            Text(stringResource(R.string.close_requested_notice, state.closeRequestedWorkspace))
-        }
-        if (state.busy) {
-            Text(stringResource(R.string.busy))
-        }
-        val terminal = viewModel.terminalFor(state.selectedTab)
-        if (terminal != null) {
-            val context = LocalContext.current
-            Terminal(
-                terminalEmulator = terminal,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                keyboardEnabled = true,
-                showSoftKeyboard = true,
-                onPasteRequest = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    val clip = clipboard.primaryClip
-                    val text = if (clip != null && clip.itemCount > 0) {
-                        clip.getItemAt(0).coerceToText(context).toString()
-                    } else {
-                        ""
-                    }
-                    viewModel.pasteTerminalInput(state.selectedTab, text)
-                },
-            )
-        } else {
-            Text(
-                text = stringResource(R.string.output_preview_label),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            val scrollState = rememberScrollState()
-            LaunchedEffect(state.outputText) {
-                scrollState.scrollTo(scrollState.maxValue)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState),
-            ) {
+            val notice = state.errorText ?: state.notifyText ?: state.statusText
+            if (notice != null) {
                 Text(
-                    text = state.outputText,
-                    fontFamily = FontFamily.Monospace,
+                    text = notice,
+                    color = if (state.errorText != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = state.inputLine,
-                onValueChange = viewModel::onInputLineChange,
-                label = { Text(stringResource(R.string.input_label)) },
-                singleLine = true,
-                enabled = !state.busy,
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                onClick = viewModel::sendInput,
-                enabled = !state.busy && state.inputLine.isNotEmpty(),
-            ) {
-                Text(stringResource(R.string.input_send))
+        if (imeVisible) {
+            ExtraKeysRow(viewModel)
+        }
+    }
+}
+
+@Composable
+private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            state.tabs.forEach { tab ->
+                val selected = tab.session == state.selectedTab
+                Text(
+                    text = tab.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .clickable(enabled = !state.busy) { viewModel.selectTab(tab.session) }
+                        .background(
+                            if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.Transparent
+                            },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
+        }
+        AttachedMenu(state, viewModel)
+    }
+}
+
+@Composable
+private fun AttachedMenu(state: DenUiState, viewModel: DenViewModel) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            modifier = Modifier
+                .clickable(enabled = !state.busy) { expanded = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 18.dp, height = 2.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.menu_workspaces)) },
+                onClick = {
+                    expanded = false
+                    viewModel.backToWorkspaces()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.menu_reconnect)) },
+                onClick = {
+                    expanded = false
+                    viewModel.reconnect()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.menu_disconnect)) },
+                onClick = {
+                    expanded = false
+                    viewModel.disconnect()
+                },
+            )
         }
     }
 }

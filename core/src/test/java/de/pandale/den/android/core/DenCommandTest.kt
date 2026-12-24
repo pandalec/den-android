@@ -64,6 +64,18 @@ class DenCommandTest {
     }
 
     @Test
+    fun buildsDetachAllClientsCommand() {
+        assertEquals(
+            "'env' 'ZMX_SESSION_PREFIX=' 'ZMX_SESSION=workspace-one:editor' 'zmx' 'detach'",
+            DenCommand.detachAllClients("workspace-one:editor"),
+        )
+        assertEquals(
+            "'env' 'ZMX_SESSION_PREFIX=' 'ZMX_SESSION=workspace-one' 'zmx' 'detach'",
+            DenCommand.detachAllClients("workspace-one"),
+        )
+    }
+
+    @Test
     fun rejectsInvalidSessionNames() {
         val invalid = listOf(
             "",
@@ -81,6 +93,7 @@ class DenCommandTest {
         for (name in invalid) {
             assertThrows(IllegalArgumentException::class.java) { DenCommand.claim(name) }
             assertThrows(IllegalArgumentException::class.java) { DenCommand.focus(name) }
+            assertThrows(IllegalArgumentException::class.java) { DenCommand.detachAllClients(name) }
             assertThrows(IllegalArgumentException::class.java) {
                 attach(identity.copy(name = name))
             }

@@ -11,6 +11,7 @@ import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.DenHostKeyStore
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.InMemoryDenHostKeyStore
+import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ssh.SshHostKeyUnknownException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -90,6 +91,7 @@ internal class OrderedEventPump<T>(
 class DenViewModel(
     private val terminalFactory: DenTerminalFactory = TermlibTerminalFactory(),
     private val hostKeyStore: DenHostKeyStore = InMemoryDenHostKeyStore(),
+    private val knownHostStore: KnownHostStore = InMemoryKnownHostStore(),
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
         CbsshWorkspaceTransport.connect(it)
     },
@@ -106,6 +108,12 @@ class DenViewModel(
     private val mutableState = MutableStateFlow(DenUiState())
 
     val state: StateFlow<DenUiState> = mutableState
+
+    val modifiers = StickyModifierManager()
+
+    init {
+        mutableState.update { it.copy(knownHosts = knownHostStore.loadAll()) }
+    }
 
     @Volatile
     private var session: DenClientSession? = null
@@ -143,7 +151,7 @@ class DenViewModel(
             }
 
             override fun onLegOutput(session: String, data: ByteArray) {
-                if (isStale()) {
+                if (isStale() || currentRoutePath == null) {
                     return
                 }
                 try {
@@ -264,8 +272,44 @@ class DenViewModel(
 
     fun onPassphraseChange(value: String) = updateForm(null) { it.copy(passphrase = value) }
 
-    fun onInputLineChange(value: String) {
-        mutableState.update { it.copy(inputLine = value) }
+    fun dispatchSpecialKey(keyCode: Int) {
+        val session = mutableState.value.selectedTab ?: return
+        val emulator = terminals.terminal(session) ?: return
+        emulator.dispatchKey(modifiers.modifierMask(), keyCode)
+        modifiers.clearTransients()
+    }
+
+    fun selectKnownHost(entry: KnownHost) {
+        if (cleared || session != null || mutableState.value.busy) {
+            return
+        }
+        pendingHostKey = null
+        mutableState.update { current ->
+            current.copy(
+                form = current.form.copy(
+                    host = entry.host,
+                    port = entry.port.toString(),
+                    username = entry.username,
+                    authMethod = entry.authMethod,
+                    hostKey = entry.hostKey,
+                    privateKey = "",
+                    passphrase = "",
+                    password = "",
+                    errors = emptyMap(),
+                ),
+                connectError = null,
+                hostKeyPrompt = null,
+                closeRequestedWorkspace = null,
+            )
+        }
+    }
+
+    fun deleteKnownHost(entry: KnownHost) {
+        if (cleared || session != null || mutableState.value.busy) {
+            return
+        }
+        knownHostStore.remove(entry.host, entry.port)
+        mutableState.update { it.copy(knownHosts = knownHostStore.loadAll()) }
     }
 
     fun terminalFor(session: String?): TerminalEmulator? {
@@ -362,6 +406,7 @@ class DenViewModel(
                     return@launchOperation
                 }
                 created = null
+                rememberKnownHost(resolvedConfig)
                 currentRoutePath = null
                 buffers.clear()
                 mutableState.update {
@@ -516,29 +561,6 @@ class DenViewModel(
         }
     }
 
-    fun sendInput() {
-        val current = session ?: return
-        val snapshot = mutableState.value
-        val target = snapshot.selectedTab ?: return
-        val line = snapshot.inputLine
-        if (line.isEmpty()) {
-            return
-        }
-        launchOperation {
-            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
-                return@launchOperation
-            }
-            try {
-                current.writeInput(target, (line + "\n").toByteArray(Charsets.UTF_8))
-                mutableState.update { it.copy(inputLine = "") }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                mutableState.update { it.copy(errorText = error.describe()) }
-            }
-        }
-    }
-
     fun reconnect() {
         val current = session ?: return
         val config = retainedConfig ?: return
@@ -612,6 +634,53 @@ class DenViewModel(
 
     fun disconnect() = requestDetach()
 
+    fun backToWorkspaces() {
+        val current = session ?: return
+        launchOperation {
+            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
+                return@launchOperation
+            }
+            currentRoutePath = null
+            var releaseFailure: String? = null
+            try {
+                current.releaseWorkspace()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                releaseFailure = error.describe()
+            }
+            try {
+                val workspaces = current.listWorkspaces()
+                buffers.clear()
+                terminals.clear()
+                mutableState.update {
+                    it.copy(
+                        page = DenPage.WORKSPACES,
+                        workspaces = workspaces.toRows(),
+                        listError = releaseFailure,
+                        workspace = null,
+                        attachedCount = 0,
+                        tabs = emptyList(),
+                        selectedTab = null,
+                        statusText = null,
+                        notifyText = null,
+                        errorText = null,
+                        clipboardMime = null,
+                        closeRequestedWorkspace = null,
+                        outputText = "",
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                performDetach(null)
+                mutableState.update {
+                    it.copy(connectError = "Could not return to workspaces: ${error.describe()}")
+                }
+            }
+        }
+    }
+
     private fun requestDetach() {
         if (session == null) {
             return
@@ -658,7 +727,6 @@ class DenViewModel(
                 closeRequestedWorkspace = if (failure == null) closeRequestedWorkspace else null,
                 connectError = failure?.let { "Detach failed: $it" },
                 outputText = "",
-                inputLine = "",
             )
         }
         terminals.clear()
@@ -716,6 +784,27 @@ class DenViewModel(
         }
     }
 
+    private fun rememberKnownHost(config: DenSshConfig) {
+        val hostKey = config.hostKey ?: return
+        try {
+            knownHostStore.save(
+                KnownHost(
+                    host = config.host,
+                    port = config.port,
+                    username = config.username,
+                    authMethod = if (config.password != null) {
+                        ConnectAuthMethod.PASSWORD
+                    } else {
+                        ConnectAuthMethod.PRIVATE_KEY
+                    },
+                    hostKey = OpenSshPublicKey.format(hostKey),
+                ),
+            )
+            mutableState.update { it.copy(knownHosts = knownHostStore.loadAll()) }
+        } catch (error: Exception) {
+        }
+    }
+
     private fun updateForm(
         field: ConnectField?,
         block: (ConnectFormState) -> ConnectFormState,
@@ -762,7 +851,6 @@ class DenViewModel(
             errorText = null,
             clipboardMime = null,
             outputText = buffers.snapshotText(selected, PREVIEW_BYTES),
-            inputLine = "",
             listError = null,
         )
     }

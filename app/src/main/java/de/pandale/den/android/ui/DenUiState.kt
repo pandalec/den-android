@@ -29,6 +29,7 @@ data class DenUiState(
     val form: ConnectFormState = ConnectFormState(),
     val connectError: String? = null,
     val hostKeyPrompt: HostKeyPromptState? = null,
+    val knownHosts: List<KnownHost> = emptyList(),
     val workspaces: List<WorkspaceRowState> = emptyList(),
     val listError: String? = null,
     val workspace: String? = null,
@@ -41,5 +42,4 @@ data class DenUiState(
     val clipboardMime: String? = null,
     val closeRequestedWorkspace: String? = null,
     val outputText: String = "",
-    val inputLine: String = "",
 )

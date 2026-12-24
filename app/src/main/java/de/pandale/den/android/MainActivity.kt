@@ -16,12 +16,16 @@ import de.pandale.den.android.ui.ConnectFormValidator
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.DenViewModelFactory
+import de.pandale.den.android.ui.SharedPreferencesKnownHostStore
 
 class MainActivity : ComponentActivity() {
     private var waitingForLocalNetworkPermission = false
 
     private val viewModel: DenViewModel by lazy {
-        val factory = DenViewModelFactory(SharedPreferencesDenHostKeyStore(applicationContext))
+        val factory = DenViewModelFactory(
+            SharedPreferencesDenHostKeyStore(applicationContext),
+            SharedPreferencesKnownHostStore(applicationContext),
+        )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }
 

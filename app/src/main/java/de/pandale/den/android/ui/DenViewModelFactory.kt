@@ -6,8 +6,11 @@ import de.pandale.den.android.ssh.DenHostKeyStore
 
 class DenViewModelFactory(
     private val hostKeyStore: DenHostKeyStore,
+    private val knownHostStore: KnownHostStore,
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        return modelClass.cast(DenViewModel(hostKeyStore = hostKeyStore))!!
+        return modelClass.cast(
+            DenViewModel(hostKeyStore = hostKeyStore, knownHostStore = knownHostStore),
+        )!!
     }
 }

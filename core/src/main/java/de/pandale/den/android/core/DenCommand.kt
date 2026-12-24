@@ -53,4 +53,11 @@ object DenCommand {
         SessionName.requireValid(session)
         return ShellQuote.command(listOf("den", "detach-viewer", session, route.path))
     }
+
+    fun detachAllClients(session: String): String {
+        SessionName.requireValid(session)
+        return ShellQuote.command(
+            listOf("env", "ZMX_SESSION_PREFIX=", "ZMX_SESSION=$session", "zmx", "detach"),
+        )
+    }
 }
