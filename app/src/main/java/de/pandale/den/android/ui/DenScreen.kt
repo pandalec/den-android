@@ -33,6 +33,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +87,25 @@ private fun ConnectPage(
             text = stringResource(R.string.connect_title),
             style = MaterialTheme.typography.headlineSmall,
         )
+        Text(
+            text = stringResource(R.string.theme_title),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            DenTheme.entries.forEachIndexed { index, theme ->
+                SegmentedButton(
+                    selected = state.theme == theme,
+                    onClick = { viewModel.onThemeChange(theme) },
+                    shape = SegmentedButtonDefaults.itemShape(index, DenTheme.entries.size),
+                    label = {
+                        Text(
+                            text = stringResource(theme.labelRes()),
+                            maxLines = 1,
+                        )
+                    },
+                )
+            }
+        }
         if (state.knownHosts.isNotEmpty()) {
             Text(
                 text = stringResource(R.string.known_hosts_title),

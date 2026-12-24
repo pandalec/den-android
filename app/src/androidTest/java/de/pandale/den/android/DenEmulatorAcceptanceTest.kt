@@ -39,9 +39,11 @@ import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ui.DenPage
+import de.pandale.den.android.ui.DenTheme
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
+import de.pandale.den.android.ui.SharedPreferencesThemeStore
 import de.pandale.den.android.ui.StickyState
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
@@ -325,6 +327,48 @@ class DenEmulatorAcceptanceTest {
             assertEquals(namesBefore, runBlocking { readZmxNames(current) })
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun themeSelectionChangesColorsAndPersistsAfterActivityReload() {
+        val preferences = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences(
+            SharedPreferencesThemeStore.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        try {
+            composeRule.onNodeWithText("Light").performClick()
+            awaitState { it.theme == DenTheme.LIGHT }
+            composeRule.onNodeWithText("Light").assertIsSelected()
+            val lightLuminance = rootBackgroundLuminance()
+            captureScreenshot("shot-theme-light.png")
+
+            composeRule.onNodeWithText("Dark").performClick()
+            awaitState { it.theme == DenTheme.DARK }
+            composeRule.onNodeWithText("Dark").assertIsSelected()
+            val darkLuminance = rootBackgroundLuminance()
+            captureScreenshot("shot-theme-dark.png")
+            assertTrue(
+                "light=$lightLuminance dark=$darkLuminance",
+                lightLuminance > 0.5 && darkLuminance < 0.5 && darkLuminance < lightLuminance,
+            )
+            assertEquals(
+                DenTheme.DARK.name,
+                preferences.getString(SharedPreferencesThemeStore.THEME_KEY, null),
+            )
+
+            composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+            awaitState { it.theme == DenTheme.DARK }
+            composeRule.onNodeWithText("Dark").assertIsSelected()
+            assertTrue(rootBackgroundLuminance() < 0.5)
+
+            composeRule.onNodeWithText("System").performClick()
+            awaitState { it.theme == DenTheme.SYSTEM }
+            composeRule.onNodeWithText("System").assertIsSelected()
+        } finally {
+            viewModel.onThemeChange(DenTheme.SYSTEM)
         }
     }
 
@@ -836,6 +880,16 @@ class DenEmulatorAcceptanceTest {
         composeRule.onNodeWithText(text, useUnmergedTree = true)
             .performScrollTo()
             .assertIsDisplayed()
+    }
+
+    private fun rootBackgroundLuminance(): Double {
+        composeRule.waitForIdle()
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        val pixel = image.getPixel(2, image.height / 2)
+        val red = (pixel ushr 16) and 0xff
+        val green = (pixel ushr 8) and 0xff
+        val blue = pixel and 0xff
+        return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
     }
 
     private fun captureScreenshot(name: String) {

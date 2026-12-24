@@ -30,6 +30,7 @@ data class DenUiState(
     val connectError: String? = null,
     val hostKeyPrompt: HostKeyPromptState? = null,
     val knownHosts: List<KnownHost> = emptyList(),
+    val theme: DenTheme = DenTheme.SYSTEM,
     val workspaces: List<WorkspaceRowState> = emptyList(),
     val listError: String? = null,
     val workspace: String? = null,

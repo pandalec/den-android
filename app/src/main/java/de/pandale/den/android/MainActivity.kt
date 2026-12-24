@@ -7,17 +7,18 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
 import de.pandale.den.android.ui.ConnectFormResult
 import de.pandale.den.android.ui.ConnectFormValidator
+import de.pandale.den.android.ui.DenAppTheme
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.DenViewModelFactory
 import de.pandale.den.android.ui.SharedPreferencesKnownHostStore
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
+import de.pandale.den.android.ui.SharedPreferencesThemeStore
 
 class MainActivity : ComponentActivity() {
     private var waitingForLocalNetworkPermission = false
@@ -26,9 +27,10 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: DenViewModel by lazy {
         val factory = DenViewModelFactory(
-            SharedPreferencesDenHostKeyStore(applicationContext),
-            SharedPreferencesKnownHostStore(applicationContext),
-            reconnectStore,
+            hostKeyStore = SharedPreferencesDenHostKeyStore(applicationContext),
+            knownHostStore = SharedPreferencesKnownHostStore(applicationContext),
+            themeStore = SharedPreferencesThemeStore(applicationContext),
+            reconnectStore = reconnectStore,
         )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }
@@ -56,7 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            DenAppTheme(viewModel) {
                 DenScreen(viewModel, onConnect = ::connectToHost)
             }
         }

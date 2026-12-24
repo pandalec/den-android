@@ -2,6 +2,10 @@
 <resources>
     <string name="app_name">Den</string>
     <string name="connect_title">Connect to a den host</string>
+    <string name="theme_title">Theme</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_system">System</string>
     <string name="connect_handoff_notice">Identity is checked before attach. A session that disappears during the zmx handoff can still be replaced; this is not full identity protection.</string>
     <string name="connect_host">Host (private LAN IPv4)</string>
     <string name="connect_port">Port</string>

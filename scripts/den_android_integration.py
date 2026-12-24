@@ -16,6 +16,7 @@ SUITES = [
     ("workflow-menu", f"{WORKFLOW}#overflowMenuListsAndRunsWorkspaceActions", 1),
     ("workflow-reconnect", f"{WORKFLOW}#reconnectPreservesIdentitiesAndTabs", 1),
     ("workflow-auto-reconnect", f"{WORKFLOW}#autoReconnectRestoresSelectedTabAfterActivityReload", 1),
+    ("workflow-theme", f"{WORKFLOW}#themeSelectionChangesColorsAndPersistsAfterActivityReload", 1),
     ("workflow-host-key-rejection", f"{WORKFLOW}#wrongPinnedHostKeyShowsVisibleError", 1),
     ("workflow-host-close", f"{WORKFLOW}#hostCloseRequestCausesVisibleAutoDetach", 1),
     ("workflow-terminal-direct", f"{WORKFLOW}#terminalKeysPasteAndResizeReachRemoteShell", 1),

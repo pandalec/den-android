@@ -93,6 +93,7 @@ class DenViewModel(
     private val terminalFactory: DenTerminalFactory = TermlibTerminalFactory(),
     private val hostKeyStore: DenHostKeyStore = InMemoryDenHostKeyStore(),
     private val knownHostStore: KnownHostStore = InMemoryKnownHostStore(),
+    private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
         CbsshWorkspaceTransport.connect(it)
@@ -114,7 +115,9 @@ class DenViewModel(
     val modifiers = StickyModifierManager()
 
     init {
-        mutableState.update { it.copy(knownHosts = knownHostStore.loadAll()) }
+        mutableState.update {
+            it.copy(knownHosts = knownHostStore.loadAll(), theme = themeStore.load())
+        }
     }
 
     @Volatile
@@ -252,6 +255,20 @@ class DenViewModel(
                 }
             }
         }
+
+    fun onThemeChange(theme: DenTheme) {
+        if (cleared) {
+            return
+        }
+        try {
+            themeStore.save(theme)
+            mutableState.update { it.copy(theme = theme, connectError = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(connectError = "Could not save theme: ${error.describe()}")
+            }
+        }
+    }
 
     fun onHostChange(value: String) = updateForm(ConnectField.HOST) { it.copy(host = value) }
 

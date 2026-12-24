@@ -7,6 +7,7 @@ import de.pandale.den.android.ssh.DenHostKeyStore
 class DenViewModelFactory(
     private val hostKeyStore: DenHostKeyStore,
     private val knownHostStore: KnownHostStore,
+    private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -14,6 +15,7 @@ class DenViewModelFactory(
             DenViewModel(
                 hostKeyStore = hostKeyStore,
                 knownHostStore = knownHostStore,
+                themeStore = themeStore,
                 reconnectStore = reconnectStore,
             ),
         )!!

@@ -3,7 +3,6 @@ package de.pandale.den.android
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import de.pandale.den.android.client.RouteBridge
@@ -14,9 +13,11 @@ import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
 import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
+import de.pandale.den.android.ui.DenAppTheme
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
+import de.pandale.den.android.ui.SharedPreferencesThemeStore
 import java.io.File
 import java.util.Properties
 
@@ -29,6 +30,7 @@ open class DenEmulatorTestActivity : ComponentActivity() {
                 return modelClass.cast(
                     DenViewModel(
                         hostKeyStore = SharedPreferencesDenHostKeyStore(applicationContext),
+                        themeStore = SharedPreferencesThemeStore(applicationContext),
                         reconnectStore = SharedPreferencesReconnectStore(applicationContext),
                     ) { config ->
                         PrefixedRouteBridgeTransport(
@@ -45,7 +47,7 @@ open class DenEmulatorTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            DenAppTheme(viewModel) {
                 DenScreen(viewModel)
             }
         }

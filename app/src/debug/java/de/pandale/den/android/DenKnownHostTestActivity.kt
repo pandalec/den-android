@@ -3,7 +3,6 @@ package de.pandale.den.android
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import de.pandale.den.android.client.RouteBridge
@@ -13,6 +12,7 @@ import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.DenCommand
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.ssh.InMemoryDenHostKeyStore
+import de.pandale.den.android.ui.DenAppTheme
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.SharedPreferencesKnownHostStore
@@ -40,7 +40,7 @@ class DenKnownHostTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            DenAppTheme(viewModel) {
                 DenScreen(viewModel)
             }
         }
