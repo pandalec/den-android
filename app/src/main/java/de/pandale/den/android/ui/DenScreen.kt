@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -345,7 +346,7 @@ private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier:
 @Composable
 private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
     var imeVisible by remember { mutableStateOf(false) }
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(modifier = modifier.imePadding().fillMaxSize()) {
         AttachedTabBar(state, viewModel)
         Box(
             modifier = Modifier
@@ -363,6 +364,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         showSoftKeyboard = true,
                         modifierManager = viewModel.modifiers,
                         onImeVisibilityChanged = { visible -> imeVisible = visible },
+                        onPageGesture = { key -> viewModel.dispatchSpecialKey(key) },
                         onPasteRequest = {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             val clip = clipboard.primaryClip

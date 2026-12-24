@@ -3,13 +3,17 @@ package de.pandale.den.android
 import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
+import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,6 +22,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.pandale.den.android.core.AttachLeg
@@ -341,6 +346,89 @@ class DenEmulatorAcceptanceTest {
     }
 
     @Test
+    fun keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows() {
+        val workspace = "android-emulator-insets-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+            hideIme()
+            val initialSize = awaitRemoteSize(emulator) { rows, _ -> rows > 0 }
+            focusTerminal()
+            awaitImeVisible()
+            awaitExtraKey("ESC")
+            assertExtraKeysAboveIme()
+            val reducedSize = awaitRemoteSize(emulator) { rows, _ -> rows < initialSize.first }
+            captureScreenshot("shot-keyboard-insets.png")
+            assertEquals(initialSize.second, reducedSize.second)
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun terminalPageGesturesReachRemoteApplication() {
+        val workspace = "android-emulator-page-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            hideIme()
+            startRemoteKeyReporter()
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(center.x * 0.3f, center.y * 0.25f),
+                    Offset(center.x * 0.3f, center.y * 1.75f),
+                    1000,
+                )
+            }
+            captureScreenshot("shot-page-up-gesture.png")
+            awaitState(15_000) { it.outputText.contains("1b5b357e") }
+            captureScreenshot("shot-page-up.png")
+
+            startRemoteKeyReporter()
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(center.x * 0.3f, center.y * 1.75f),
+                    Offset(center.x * 0.3f, center.y * 0.25f),
+                    1000,
+                )
+            }
+            captureScreenshot("shot-page-down-gesture.png")
+            awaitState(15_000) { it.outputText.contains("1b5b367e") }
+            captureScreenshot("shot-page-down.png")
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
     fun menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace() {
         val suffix = System.currentTimeMillis()
         val workspace = "android-emulator-back-$suffix"
@@ -450,21 +538,160 @@ class DenEmulatorAcceptanceTest {
         }
     }
 
-    private fun clickExtraKey(label: String) {
+    private fun awaitExtraKey(label: String) {
         val deadline = System.currentTimeMillis() + 15_000
         while (composeRule.onAllNodesWithText(label, useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty()
         ) {
             if (System.currentTimeMillis() >= deadline) {
-                throw AssertionError("extra key did not compose: $label")
+                captureScreenshot("shot-extra-key-missing.png")
+                throw AssertionError("extra key did not compose: $label imeBottom=${currentImeBottom()}")
             }
             Thread.sleep(50)
             composeRule.waitForIdle()
         }
+    }
+
+    private fun clickExtraKey(label: String) {
+        awaitExtraKey(label)
         composeRule.onNodeWithText(label, useUnmergedTree = true)
             .performScrollTo()
             .performClick()
         composeRule.waitForIdle()
+    }
+
+    private fun currentImeBottom(): Int {
+        val insets = ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView)
+        return insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+    }
+
+    private fun awaitImeVisible() {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < deadline) {
+            composeRule.waitForIdle()
+            if (currentImeBottom() > 0) {
+                return
+            }
+            Thread.sleep(100)
+        }
+        captureScreenshot("shot-ime-not-visible.png")
+        throw AssertionError("IME did not open")
+    }
+
+    private fun awaitImeHidden() {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < deadline) {
+            composeRule.waitForIdle()
+            if (currentImeBottom() == 0) {
+                Thread.sleep(250)
+                composeRule.waitForIdle()
+                if (currentImeBottom() == 0) {
+                    return
+                }
+            }
+            Thread.sleep(100)
+        }
+        throw AssertionError("IME did not close")
+    }
+
+    private fun hideIme() {
+        awaitImeVisible()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        awaitImeHidden()
+    }
+
+    private fun assertExtraKeysAboveIme() {
+        awaitImeVisible()
+        val deadline = System.currentTimeMillis() + 15_000
+        val density = composeRule.activity.resources.displayMetrics.density
+        var stableImeBottom = -1
+        var stableSamples = 0
+        var details = "IME bounds unavailable"
+        while (System.currentTimeMillis() < deadline) {
+            composeRule.waitForIdle()
+            val imeBottom = currentImeBottom()
+            val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+            val visibleBottom = rootBounds.bottom.value * density - imeBottom
+            val escapeBounds = composeRule.onNodeWithText("ESC", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val escapeBottom = escapeBounds.bottom.value * density
+            details = "ESC bounds=$escapeBounds visibleBottom=$visibleBottom imeBottom=$imeBottom"
+            if (imeBottom > 0 && escapeBottom <= visibleBottom) {
+                if (imeBottom == stableImeBottom) {
+                    stableSamples += 1
+                } else {
+                    stableImeBottom = imeBottom
+                    stableSamples = 1
+                }
+                if (stableSamples >= 3) {
+                    return
+                }
+            } else {
+                stableImeBottom = imeBottom
+                stableSamples = 0
+            }
+            Thread.sleep(100)
+        }
+        throw AssertionError(details)
+    }
+
+    private fun awaitRemoteSize(
+        emulator: TerminalEmulator,
+        predicate: (Int, Int) -> Boolean,
+    ): Pair<Int, Int> {
+        val deadline = System.currentTimeMillis() + 30_000
+        var latest: Pair<Int, Int>? = null
+        var previous: Pair<Int, Int>? = null
+        var query = 0L
+        while (System.currentTimeMillis() < deadline) {
+            val token = "${System.currentTimeMillis()}_${query++}"
+            typeText(emulator, "printf 'DEN_SIZE_${token}_'; stty size")
+            emulator.dispatchKey(0, KEY_ENTER)
+            val responseDeadline = (System.currentTimeMillis() + 2_000).coerceAtMost(deadline)
+            var reported: Pair<Int, Int>? = null
+            while (System.currentTimeMillis() < responseDeadline && reported == null) {
+                val match = Regex("DEN_SIZE_${token}_([0-9]+) ([0-9]+)")
+                    .find(viewModel.state.value.outputText)
+                if (match != null) {
+                    reported = match.groupValues[1].toInt() to match.groupValues[2].toInt()
+                } else {
+                    Thread.sleep(50)
+                }
+            }
+            latest = reported
+            val dimensions = emulator.dimensions
+            val local = dimensions.rows to dimensions.columns
+            if (reported != null && reported == local) {
+                if (reported == previous && predicate(reported.first, reported.second)) {
+                    return reported
+                }
+                previous = reported
+            } else {
+                previous = null
+            }
+        }
+        throw AssertionError("remote size did not satisfy predicate: latest=$latest previous=$previous")
+    }
+
+    private fun startRemoteKeyReporter() {
+        val session = viewModel.state.value.selectedTab
+            ?: throw AssertionError("no selected terminal")
+        val emulator = viewModel.terminalFor(session)
+            ?: throw AssertionError("no termlib emulator for $session")
+        val script = "import os,tty,select\n" +
+            "settings=tty.tcgetattr(0)\n" +
+            "tty.setraw(0)\n" +
+            "data=b''\n" +
+            "while True:\n" +
+            " ready,_,_=select.select([0],[],[],1)\n" +
+            " if not ready: break\n" +
+            " data+=os.read(0,1024)\n" +
+            "tty.tcsetattr(0,tty.TCSAFLUSH,settings)\n" +
+            "print(data.hex())\n"
+        val encoded = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
+        typeText(emulator, "python3 -c \"$(echo $encoded | base64 -d)\"")
+        emulator.dispatchKey(0, KEY_ENTER)
+        Thread.sleep(750)
     }
 
     private fun clickTab(title: String) {

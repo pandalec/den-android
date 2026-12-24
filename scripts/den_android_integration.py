@@ -19,6 +19,8 @@ SUITES = [
     ("workflow-host-close", f"{WORKFLOW}#hostCloseRequestCausesVisibleAutoDetach", 1),
     ("workflow-terminal-direct", f"{WORKFLOW}#terminalKeysPasteAndResizeReachRemoteShell", 1),
     ("workflow-extra-keys", f"{WORKFLOW}#extraKeysEditRemoteShellInput", 1),
+    ("workflow-keyboard-insets", f"{WORKFLOW}#keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows", 1),
+    ("workflow-page-gestures", f"{WORKFLOW}#terminalPageGesturesReachRemoteApplication", 1),
     ("workflow-menu-workspaces-refresh", f"{WORKFLOW}#menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace", 1),
     ("termlib", "de.pandale.den.android.DenTermlibEmulatorTest", 5),
     ("password-form", "de.pandale.den.android.DenPasswordFormAcceptanceTest", 7),
