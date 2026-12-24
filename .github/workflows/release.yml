@@ -200,11 +200,17 @@ jobs:
               > SHA256SUMS.txt
           )
 
+          git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > "$work_dir/release-notes.md"
+          [[ -s "$work_dir/release-notes.md" ]] || {
+            printf 'Release tag has no annotation to use as release notes\n' >&2
+            exit 1
+          }
+
           gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --fail-on-no-commits \
-            --notes-from-tag \
+            --notes-file "$work_dir/release-notes.md" \
             --title "Den $VERSION" \
             "$signed_apk" \
             "$work_dir/den-app-icon.svg" \
