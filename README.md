@@ -65,7 +65,9 @@ tests, and host/GitHub APK builds.
 `scripts/den_android_integration.py` installs the debug app and androidTest APKs,
 loads both test configurations, runs all 27 emulator tests including real Gboard
 input, pulls screenshots, and scans the evidence for private keys and password
-properties. The app must be debuggable so the runner can use `run-as`.
+properties. The app must be debuggable so the runner can use `run-as`. The runner
+removes existing app and test packages first, so fresh installs and signing-key
+changes are supported.
 
 Copy the two Python drivers, both APKs, and both properties files into den-e, then
 run from that directory:

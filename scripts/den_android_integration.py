@@ -83,9 +83,16 @@ def force_stop(adb):
     adb_command(adb, ["shell", "am", "force-stop", TEST_PACKAGE])
 
 
+def uninstall_package(adb, package):
+    packages = require_adb(adb, ["shell", "pm", "list", "packages"])
+    if f"package:{package}" in packages.splitlines():
+        require_adb(adb, ["uninstall", package], 120)
+
+
 def install_config(adb, source, name):
     temporary = f"/data/local/tmp/{name}"
     destination = f"/data/user/0/{PACKAGE}/files/{name}"
+    require_adb(adb, ["shell", "run-as", PACKAGE, "mkdir", "-p", f"/data/user/0/{PACKAGE}/files"])
     require_adb(adb, ["push", str(source), temporary])
     require_adb(adb, ["shell", "chmod", "644", temporary])
     require_adb(adb, ["shell", "run-as", PACKAGE, "cp", temporary, destination])
@@ -223,8 +230,10 @@ def main():
     )
 
     force_stop(adb)
-    require_adb(adb, ["install", "-r", str(args.app_apk)], 180)
-    require_adb(adb, ["install", "-r", str(args.test_apk)], 180)
+    uninstall_package(adb, TEST_PACKAGE)
+    uninstall_package(adb, PACKAGE)
+    require_adb(adb, ["install", str(args.app_apk)], 180)
+    require_adb(adb, ["install", str(args.test_apk)], 180)
     install_config(adb, args.config, "den-e2e.properties")
     install_config(adb, args.password_config, "den-password-e2e.properties")
 
