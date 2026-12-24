@@ -9,5 +9,9 @@
             android:name="de.pandale.den.android.DenHostKeyPromptTestActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="de.pandale.den.android.DenKnownHostTestActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

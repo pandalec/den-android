@@ -35,6 +35,7 @@ import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
+import de.pandale.den.android.ui.StickyState
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
 import java.util.Properties
@@ -183,7 +184,8 @@ class DenEmulatorAcceptanceTest {
             val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
             val sessionsBefore = attached.tabs.map { tab -> tab.session }
 
-            viewModel.reconnect()
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Reconnect").performClick()
             awaitState { it.busy }
             val restored = awaitState { !it.busy && it.page == DenPage.ATTACHED }
             assertEquals(workspace, restored.workspace)
@@ -276,11 +278,11 @@ class DenEmulatorAcceptanceTest {
             val emulator = viewModel.terminalFor(workspace)
                 ?: throw AssertionError("no termlib emulator for $workspace")
 
-            typeText(emulator, "echo KEY_OK")
+            typeText(emulator, "printf 'KEY_%s\\n' OK")
             emulator.dispatchKey(0, KEY_ENTER)
             awaitState(30_000) { it.outputText.contains("KEY_OK") }
 
-            viewModel.pasteTerminalInput(workspace, "echo PASTE_OK")
+            viewModel.pasteTerminalInput(workspace, "printf 'PASTE_%s\\n' OK")
             emulator.dispatchKey(0, KEY_ENTER)
             awaitState(30_000) { it.outputText.contains("PASTE_OK") }
             captureScreenshot("shot-terminal-input.png")
@@ -297,6 +299,95 @@ class DenEmulatorAcceptanceTest {
             assertTrue("remote pty never reported 33 101", resized)
         } finally {
             cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun extraKeysEditRemoteShellInput() {
+        val workspace = "android-emulator-keys-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+            typeText(emulator, "printf 'EXTRA_%s_END\\n' PASSX")
+            focusTerminal()
+            clickExtraKey("CTRL")
+            assertEquals(StickyState.ONCE, viewModel.modifiers.ctrl)
+            clickExtraKey("CTRL")
+            assertEquals(StickyState.OFF, viewModel.modifiers.ctrl)
+            clickExtraKey("LEFT")
+            clickExtraKey("DEL")
+            emulator.dispatchKey(0, KEY_ENTER)
+
+            awaitState(30_000) { it.outputText.contains("EXTRA_PASS_END") }
+            captureScreenshot("shot-extra-keys.png")
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace() {
+        val suffix = System.currentTimeMillis()
+        val workspace = "android-emulator-back-$suffix"
+        val refreshWorkspace = "android-emulator-refresh-$suffix"
+        val tabs = listOf("editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createWorkspace(created, workspace, tabs)
+                created
+            }
+            val before = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Workspaces").performClick()
+            val listed = awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            assertNull(listed.listError)
+            assertTrue(listed.workspaces.none { row -> row.name == refreshWorkspace })
+            assertEquals(
+                before.legs,
+                runBlocking { readWorkspace(current, workspace, tabs.size + 1) }.legs,
+            )
+
+            runBlocking { createWorkspace(current, refreshWorkspace, emptyList()) }
+            composeRule.onNodeWithText("Refresh", useUnmergedTree = true).performClick()
+            val refreshed = awaitState {
+                !it.busy && it.workspaces.any { row -> row.name == refreshWorkspace }
+            }
+            assertNull(refreshed.listError)
+            assertVisibleText(refreshWorkspace)
+            assertEquals(
+                before.legs,
+                runBlocking { readWorkspace(current, workspace, tabs.size + 1) }.legs,
+            )
+            val names = runBlocking { readZmxNames(current) }
+            assertTrue(names.contains(workspace))
+            assertTrue(names.contains(refreshWorkspace))
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs, refreshWorkspace)
         }
     }
 
@@ -354,6 +445,23 @@ class DenEmulatorAcceptanceTest {
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
         }
+    }
+
+    private fun clickExtraKey(label: String) {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (composeRule.onAllNodesWithText(label, useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        ) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError("extra key did not compose: $label")
+            }
+            Thread.sleep(50)
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText(label, useUnmergedTree = true)
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
     }
 
     private fun clickTab(title: String) {
@@ -446,7 +554,12 @@ class DenEmulatorAcceptanceTest {
         }
     }
 
-    private fun cleanupAfterTest(fixture: FixtureTransport?, workspace: String, tabs: List<String>) {
+    private fun cleanupAfterTest(
+        fixture: FixtureTransport?,
+        workspace: String,
+        tabs: List<String>,
+        additionalWorkspace: String? = null,
+    ) {
         try {
             viewModel.detach()
             awaitState(15_000) { it.page == DenPage.CONNECT }
@@ -457,6 +570,12 @@ class DenEmulatorAcceptanceTest {
                 try {
                     cleanupWorkspace(fixture, workspace, tabs)
                 } catch (_: Throwable) {
+                }
+                if (additionalWorkspace != null) {
+                    try {
+                        cleanupWorkspace(fixture, additionalWorkspace, emptyList())
+                    } catch (_: Throwable) {
+                    }
                 }
                 try {
                     fixture.close()

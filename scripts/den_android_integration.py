@@ -18,8 +18,11 @@ SUITES = [
     ("workflow-host-key-rejection", f"{WORKFLOW}#wrongPinnedHostKeyShowsVisibleError", 1),
     ("workflow-host-close", f"{WORKFLOW}#hostCloseRequestCausesVisibleAutoDetach", 1),
     ("workflow-terminal-direct", f"{WORKFLOW}#terminalKeysPasteAndResizeReachRemoteShell", 1),
+    ("workflow-extra-keys", f"{WORKFLOW}#extraKeysEditRemoteShellInput", 1),
+    ("workflow-menu-workspaces-refresh", f"{WORKFLOW}#menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace", 1),
     ("termlib", "de.pandale.den.android.DenTermlibEmulatorTest", 5),
     ("password-form", "de.pandale.den.android.DenPasswordFormAcceptanceTest", 7),
+    ("known-hosts", "de.pandale.den.android.DenKnownHostAcceptanceTest", 1),
     ("host-key-prompt", "de.pandale.den.android.DenHostKeyPromptAcceptanceTest", 2),
     ("password-transport", "de.pandale.den.android.DenPasswordTransportAcceptanceTest", 3),
 ]
