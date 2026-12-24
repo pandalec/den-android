@@ -4,31 +4,13 @@ Native Android client for existing den workspaces over LAN. The host keeps owner
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
-Current status, 2026-12-23: the verified 0.1.1 worktree is on private `main` base
-`c692539`, with 290 passing hermetic tests, 18 passing key-based and 3 passing
-password real SSH integration tests, and 16 passing on-device Android
-instrumentation tests. Den pid
-listing, attach-existing/detach-viewer operations, the attach-ready handshake and
-the generic host route bridge are implemented on `feat/android-attach-existing`.
-The worktree adds the binary route codec, no-PTY cbssh adapter, a typed ClientRequest
-endpoint (49 tests; independent re-review found no blocking, high, or medium issues),
-a client session (52 tests; named input cannot be redirected by host focus and
-host-driven tab mutations update UI state), and a visible Compose
-Connect/list/takeover/tab/detach/reconnect workflow. Terminal rendering uses
-`org.connectbot:termlib:0.4.0` with a per-leg emulator registry: real VT rendering,
-special keys, bracketed paste, resize with verified rows/columns ordering, and the
-fixed 1000-line scrollback are all proven on the emulator, including an end-to-end
-test where remote `stty size` reported the resized geometry through the whole
-termlib-to-remote-PTY chain. Terminal keyboard and resize callbacks are serialized
-through one ordered event pump, with stale session/route events dropped and event
-cancellation isolated. The headless
-den-d VM runs host builds and verifies the APK label `Den`. The separate den-e
-emulator VM (4 vCPUs, 8 GiB RAM, 40 GiB disk) is booted and provisioned on the right
-niri output, and its API 37 x86_64 AVD passed listing, takeover, tab switching,
-detach, reconnect, visible host-key error, host-close auto-detach, live remote-shell
-keyboard/paste/resize, and the focused termlib JNI/VT/keys/paste/resize/scrollback
-tests. Physical phone acceptance, separate windows, creation, public visibility, and
-branch protection remain later approvals.
+Current status, 2026-12-24: version 0.2.0 keeps the existing-workspace and real-tab
+scope. Sensitive SSH fields use native secure input without IME suggestions or
+personalized learning. Material 3 tabs route real keyboard input to the selected
+termlib emulator, including after tab switches and reconnects. Known hosts, the
+extra-keys row, workspace refresh, and menu navigation remain part of the installed-
+APK acceptance suite. Physical phone acceptance, separate windows, creation, public
+visibility, and branch protection remain later approvals.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
@@ -81,7 +63,7 @@ tests, and host/GitHub APK builds.
 ### Installed-APK VM integration
 
 `scripts/den_android_integration.py` installs the debug app and androidTest APKs,
-loads both test configurations, runs all 24 emulator tests including real Gboard
+loads both test configurations, runs all 27 emulator tests including real Gboard
 input, pulls screenshots, and scans the evidence for private keys and password
 properties. The app must be debuggable so the runner can use `run-as`.
 
