@@ -1,0 +1,260 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: den-android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign, and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          }
+
+          tag_ref="refs/tags/$RELEASE_TAG"
+          [[ "$(git cat-file -t "$tag_ref")" == "tag" ]] || {
+            printf 'Release tag must be annotated: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          }
+
+          version_name="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"[[:space:]]*$/\1/p' app/build.gradle.kts)"
+          version_code="$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\)[[:space:]]*$/\1/p' app/build.gradle.kts)"
+
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            printf 'Expected exactly one semantic versionName in app/build.gradle.kts\n' >&2
+            exit 1
+          }
+          [[ "$version_code" =~ ^[0-9]+$ ]] || {
+            printf 'Expected exactly one numeric versionCode in app/build.gradle.kts\n' >&2
+            exit 1
+          }
+          [[ "$RELEASE_TAG" == "v$version_name" ]] || {
+            printf 'Tag %s does not match versionName %s\n' "$RELEASE_TAG" "$version_name" >&2
+            exit 1
+          }
+
+          release_commit="$(git rev-parse "$tag_ref^{}")"
+          [[ "$(git rev-parse HEAD)" == "$release_commit" ]] || {
+            printf 'Checked-out commit does not match %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          }
+
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$release_commit" FETCH_HEAD || {
+            printf 'Release tag must point to a commit on main\n' >&2
+            exit 1
+          }
+
+          {
+            printf 'VERSION=%s\n' "$version_name"
+            printf 'VERSION_CODE=%s\n' "$version_code"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with:
+          gradle-version: "9.9.3"
+
+      - name: Test and assemble release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --init-script ci/maven-central-mirror.init.gradle \
+            :core:test \
+            :app:testDebugUnitTest \
+            :app:lintDebug \
+            :app:assembleDebug \
+            :app:assembleDebugAndroidTest \
+            :app:assembleRelease \
+            --stacktrace
+
+      - name: Sign, verify, and publish release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          KEYSTORE_BASE64: ${{ secrets.DEN_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.DEN_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.DEN_ANDROID_KEY_ALIAS }}
+          EXPECTED_CERT_SHA256: ${{ vars.DEN_ANDROID_CERT_SHA256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          : "${KEYSTORE_BASE64:?Set the DEN_ANDROID_KEYSTORE_BASE64 release secret}"
+          : "${KEYSTORE_PASSWORD:?Set the DEN_ANDROID_KEYSTORE_PASSWORD release secret}"
+          : "${KEY_ALIAS:?Set the DEN_ANDROID_KEY_ALIAS release variable}"
+          : "${EXPECTED_CERT_SHA256:?Set the DEN_ANDROID_CERT_SHA256 release variable}"
+          [[ "$EXPECTED_CERT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || {
+            printf 'DEN_ANDROID_CERT_SHA256 must contain exactly 64 hexadecimal characters\n' >&2
+            exit 1
+          }
+
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$work_dir"' EXIT
+          chmod 700 "$work_dir"
+
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$work_dir/keystore.p12"
+          chmod 600 "$work_dir/keystore.p12"
+
+          build_tools_dir="$(
+            find "${ANDROID_HOME:?ANDROID_HOME is not set}/build-tools" \
+              -mindepth 1 -maxdepth 1 -type d -print |
+              LC_ALL=C sort -V |
+              tail -n 1
+          )"
+          for tool in aapt2 apksigner zipalign; do
+            [[ -x "$build_tools_dir/$tool" ]] || {
+              printf 'Required Android build tool is missing: %s\n' "$tool" >&2
+              exit 1
+            }
+          done
+
+          apksigner_help="$("$build_tools_dir/apksigner" sign --help 2>&1)"
+          grep -Fq -- '--alignment-preserved' <<< "$apksigner_help" || {
+            printf 'A current Android Build Tools release with apksigner --alignment-preserved is required\n' >&2
+            exit 1
+          }
+
+          unsigned_apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          [[ -f "$unsigned_apk" ]] || {
+            printf 'Unsigned release APK not found: %s\n' "$unsigned_apk" >&2
+            exit 1
+          }
+
+          aligned_apk="$work_dir/aligned.apk"
+          signed_apk="$work_dir/den-$VERSION.apk"
+          "$build_tools_dir/zipalign" -f -P 16 4 "$unsigned_apk" "$aligned_apk"
+          "$build_tools_dir/apksigner" sign \
+            --ks "$work_dir/keystore.p12" \
+            --ks-type PKCS12 \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEYSTORE_PASSWORD \
+            --alignment-preserved \
+            --out "$signed_apk" \
+            "$aligned_apk"
+
+          cert_output="$("$build_tools_dir/apksigner" verify --verbose --print-certs "$signed_apk")"
+          printf '%s\n' "$cert_output"
+          mapfile -t cert_fingerprints < <(
+            sed -n 's/^.*certificate SHA-256 digest: \([0-9a-fA-F]\{64\}\).*$/\1/p' <<< "$cert_output"
+          )
+          [[ "${#cert_fingerprints[@]}" -ge 1 ]] || {
+            printf 'Could not read the signing certificate SHA-256 fingerprint\n' >&2
+            exit 1
+          }
+          for fingerprint in "${cert_fingerprints[@]}"; do
+            [[ "${fingerprint,,}" == "${EXPECTED_CERT_SHA256,,}" ]] || {
+              printf 'Signing certificate mismatch: expected %s, got %s\n' \
+                "${EXPECTED_CERT_SHA256,,}" "${fingerprint,,}" >&2
+              exit 1
+            }
+          done
+
+          "$build_tools_dir/zipalign" -c -P 16 4 "$signed_apk"
+          badging="$("$build_tools_dir/aapt2" dump badging "$signed_apk")"
+          grep -Fq "versionCode='$VERSION_CODE' versionName='$VERSION'" <<< "$badging" || {
+            printf 'Signed APK version does not match the release tag\n' >&2
+            exit 1
+          }
+          grep -Fq "uses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'" <<< "$badging" || {
+            printf 'Signed APK is missing ACCESS_LOCAL_NETWORK\n' >&2
+            exit 1
+          }
+
+          cp den-app-icon.svg den-app-icon-monochrom.svg "$work_dir/"
+          (
+            cd "$work_dir"
+            sha256sum \
+              "den-$VERSION.apk" \
+              den-app-icon.svg \
+              den-app-icon-monochrom.svg \
+              > SHA256SUMS.txt
+          )
+
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --fail-on-no-commits \
+            --notes-from-tag \
+            --title "Den $VERSION" \
+            "$signed_apk" \
+            "$work_dir/den-app-icon.svg" \
+            "$work_dir/den-app-icon-monochrom.svg" \
+            "$work_dir/SHA256SUMS.txt"
+
+      - name: Verify published release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$verify_dir"' EXIT
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$verify_dir"
+
+          (
+            cd "$verify_dir"
+            sha256sum --check SHA256SUMS.txt
+          )
+
+          build_tools_dir="$(
+            find "${ANDROID_HOME:?ANDROID_HOME is not set}/build-tools" \
+              -mindepth 1 -maxdepth 1 -type d -print |
+              LC_ALL=C sort -V |
+              tail -n 1
+          )"
+          "$build_tools_dir/apksigner" verify --verbose --print-certs \
+            "$verify_dir/den-$VERSION.apk"
+
+          expected_assets="$(
+            printf '%s\n' \
+              SHA256SUMS.txt \
+              "den-$VERSION.apk" \
+              den-app-icon-monochrom.svg \
+              den-app-icon.svg |
+              LC_ALL=C sort
+          )"
+          actual_assets="$(
+            gh release view "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --json assets \
+              --jq '.assets[].name' |
+              LC_ALL=C sort
+          )"
+          [[ "$actual_assets" == "$expected_assets" ]] || {
+            printf 'Unexpected release assets:\n%s\n' "$actual_assets" >&2
+            exit 1
+          }

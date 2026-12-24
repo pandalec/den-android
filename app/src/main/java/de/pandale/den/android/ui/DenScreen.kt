@@ -37,12 +37,12 @@ import de.pandale.den.android.R
 import org.connectbot.terminal.Terminal
 
 @Composable
-fun DenScreen(viewModel: DenViewModel) {
+fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connect) {
     val state by viewModel.state.collectAsState()
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         val pageModifier = Modifier.padding(innerPadding)
         when (state.page) {
-            DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier)
+            DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier, onConnect)
             DenPage.WORKSPACES -> WorkspacesPage(state, viewModel, pageModifier)
             DenPage.ATTACHED -> AttachedPage(state, viewModel, pageModifier)
         }
@@ -50,7 +50,12 @@ fun DenScreen(viewModel: DenViewModel) {
 }
 
 @Composable
-private fun ConnectPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
+private fun ConnectPage(
+    state: DenUiState,
+    viewModel: DenViewModel,
+    modifier: Modifier,
+    onConnect: () -> Unit,
+) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -168,7 +173,7 @@ private fun ConnectPage(state: DenUiState, viewModel: DenViewModel, modifier: Mo
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Button(onClick = viewModel::connect, enabled = !state.busy) {
+        Button(onClick = onConnect, enabled = !state.busy) {
             Text(stringResource(R.string.connect_button))
         }
         if (state.busy) {

@@ -1,22 +1,68 @@
 package de.pandale.den.android
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
+import de.pandale.den.android.ui.ConnectFormResult
+import de.pandale.den.android.ui.ConnectFormValidator
 import de.pandale.den.android.ui.DenScreen
+import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.DenViewModelFactory
 
 class MainActivity : ComponentActivity() {
+    private var waitingForLocalNetworkPermission = false
+
+    private val viewModel: DenViewModel by lazy {
+        val factory = DenViewModelFactory(SharedPreferencesDenHostKeyStore(applicationContext))
+        ViewModelProvider(this, factory)[DenViewModel::class.java]
+    }
+
+    private val localNetworkPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            waitingForLocalNetworkPermission = false
+            if (granted) {
+                viewModel.connect()
+            } else {
+                viewModel.onLocalNetworkPermissionDenied()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val factory = DenViewModelFactory(SharedPreferencesDenHostKeyStore(applicationContext))
         setContent {
             MaterialTheme {
-                DenScreen(viewModel(factory = factory))
+                DenScreen(viewModel, onConnect = ::connectToHost)
             }
+        }
+    }
+
+    private fun connectToHost() {
+        if (waitingForLocalNetworkPermission) {
+            return
+        }
+        if (ConnectFormValidator.validate(viewModel.state.value.form.toInput()) is ConnectFormResult.Invalid) {
+            viewModel.connect()
+            return
+        }
+        // Android 17 (API 37) blocks raw LAN sockets until this runtime grant exists.
+        if (Build.VERSION.SDK_INT >= 37 &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_LOCAL_NETWORK,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            waitingForLocalNetworkPermission = true
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else {
+            viewModel.connect()
         }
     }
 }

@@ -293,6 +293,19 @@ class DenViewModel(
         }
     }
 
+    fun onLocalNetworkPermissionDenied() {
+        if (cleared || session != null) {
+            return
+        }
+        pendingHostKey = null
+        mutableState.update {
+            it.copy(
+                connectError = "Local network permission is required to connect to a LAN host. " +
+                    "Allow it in Android Settings and try again.",
+            )
+        }
+    }
+
     fun acknowledgeHostKey() {
         val pending = pendingHostKey ?: return
         if (cleared || session != null || mutableState.value.busy) {
