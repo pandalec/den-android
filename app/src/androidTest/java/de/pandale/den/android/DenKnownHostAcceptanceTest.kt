@@ -95,6 +95,7 @@ class DenKnownHostAcceptanceTest {
             composeRule.waitForIdle()
             composeRule.onNode(
                 hasAnyDescendant(hasText("$KNOWN_HOST:$KNOWN_PORT")) and hasClickAction(),
+                useUnmergedTree = true,
             ).performScrollTo().performClick()
             composeRule.waitForIdle()
 
