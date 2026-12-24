@@ -81,7 +81,6 @@ class DenKnownHostAcceptanceTest {
             assertEquals("", target.state.value.form.password)
 
             composeRule.onNodeWithText("Disconnect", useUnmergedTree = true)
-                .performScrollTo()
                 .performClick()
             awaitUntil { target.state.value.page == DenPage.CONNECT && !target.state.value.busy }
             composeRule.onNodeWithText("Known hosts", useUnmergedTree = true).assertIsDisplayed()
