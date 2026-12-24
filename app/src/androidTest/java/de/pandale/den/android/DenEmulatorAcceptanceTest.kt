@@ -1,5 +1,6 @@
 package de.pandale.den.android
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
@@ -40,6 +41,7 @@ import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
+import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 import de.pandale.den.android.ui.StickyState
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
@@ -48,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -202,6 +205,71 @@ class DenEmulatorAcceptanceTest {
             val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
             assertEquals(before.legs, after.legs)
             assertEquals(namesBefore, runBlocking { readZmxNames(current) })
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun autoReconnectRestoresSelectedTabAfterActivityReload() {
+        val workspace = "android-emulator-auto-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        val editorSession = "$workspace:editor"
+        var fixture: FixtureTransport? = null
+        val preferences = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences(
+            SharedPreferencesReconnectStore.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val editorTitle = attached.tabs.single { it.session == editorSession }.title
+            clickTab(editorTitle)
+            awaitState { it.selectedTab == editorSession && !it.busy }
+            val previousEmulator = viewModel.terminalFor(editorSession)
+                ?: throw AssertionError("no termlib emulator for $editorSession")
+
+            val payload = preferences.getString(SharedPreferencesReconnectStore.REQUEST_KEY, null)
+                ?: throw AssertionError("auto reconnect record was not saved")
+            assertTrue(payload.contains('.'))
+            assertFalse(payload.contains(config.privateKey))
+            assertFalse(payload.contains(workspace))
+            val ciphertext = Base64.decode(payload.substringAfter('.'), Base64.NO_WRAP)
+            assertFalse(String(ciphertext, Charsets.ISO_8859_1).contains(config.privateKey))
+
+            composeRule.activity.intent.putExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE, true)
+            composeRule.activity.viewModelStore.clear()
+            Thread.sleep(1000)
+            composeRule.activityRule.scenario.recreate()
+
+            val restored = awaitState(90_000) {
+                it.page == DenPage.ATTACHED && !it.busy && it.selectedTab == editorSession &&
+                    viewModel.terminalFor(editorSession) !== previousEmulator
+            }
+            assertEquals(workspace, restored.workspace)
+            assertNull(restored.connectError)
+            assertNull(restored.errorText)
+            val restoredEmulator = viewModel.terminalFor(editorSession)
+                ?: throw AssertionError("no restored termlib emulator for $editorSession")
+            typeText(restoredEmulator, "printf 'AUTORESTORE_%s\\n' OK")
+            restoredEmulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("AUTORESTORE_OK") }
+            captureScreenshot("shot-auto-reconnect.png")
+
+            viewModel.disconnect()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            assertNull(preferences.getString(SharedPreferencesReconnectStore.REQUEST_KEY, null))
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
         }

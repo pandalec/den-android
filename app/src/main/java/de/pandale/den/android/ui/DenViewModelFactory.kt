@@ -7,10 +7,15 @@ import de.pandale.den.android.ssh.DenHostKeyStore
 class DenViewModelFactory(
     private val hostKeyStore: DenHostKeyStore,
     private val knownHostStore: KnownHostStore,
+    private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return modelClass.cast(
-            DenViewModel(hostKeyStore = hostKeyStore, knownHostStore = knownHostStore),
+            DenViewModel(
+                hostKeyStore = hostKeyStore,
+                knownHostStore = knownHostStore,
+                reconnectStore = reconnectStore,
+            ),
         )!!
     }
 }

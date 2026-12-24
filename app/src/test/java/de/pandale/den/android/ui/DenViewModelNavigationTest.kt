@@ -215,13 +215,51 @@ class DenViewModelNavigationTest {
         }
     }
 
-    private fun viewModel(store: ViewModelStore, transport: NavTransport): DenViewModel {
+    @Test
+    fun savedWorkspaceRestoresInFreshViewModelAndDisconnectClears() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            connect(first)
+            awaitUntil(first) { it.page == DenPage.WORKSPACES && !it.busy }
+            first.takeover(WORKSPACE)
+            awaitUntil(first) { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(WORKSPACE, reconnectStore.load()?.workspace)
+
+            firstStore.clear()
+            second.restoreReconnect()
+
+            val restored = awaitUntil(second) { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(WORKSPACE, restored.workspace)
+            assertEquals(WORKSPACE, restored.selectedTab)
+            assertEquals(2, transport.bridges.size)
+            assertNull(restored.connectError)
+
+            second.disconnect()
+            awaitUntil(second) { it.page == DenPage.CONNECT && !it.busy }
+            assertNull(reconnectStore.load())
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
+    private fun viewModel(
+        store: ViewModelStore,
+        transport: NavTransport,
+        reconnectStore: ReconnectStore = InMemoryReconnectStore(),
+    ): DenViewModel {
         val factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return modelClass.cast(
                     DenViewModel(
                         terminalFactory = NavTerminalFactory(),
                         hostKeyStore = InMemoryDenHostKeyStore(),
+                        reconnectStore = reconnectStore,
                         transportFactory = { transport },
                     ),
                 )!!

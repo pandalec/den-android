@@ -16,10 +16,11 @@ import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
+import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 import java.io.File
 import java.util.Properties
 
-class DenEmulatorTestActivity : ComponentActivity() {
+open class DenEmulatorTestActivity : ComponentActivity() {
     private val commandPrefix: String by lazy { readCommandPrefix() }
 
     val viewModel: DenViewModel by lazy {
@@ -28,6 +29,7 @@ class DenEmulatorTestActivity : ComponentActivity() {
                 return modelClass.cast(
                     DenViewModel(
                         hostKeyStore = SharedPreferencesDenHostKeyStore(applicationContext),
+                        reconnectStore = SharedPreferencesReconnectStore(applicationContext),
                     ) { config ->
                         PrefixedRouteBridgeTransport(
                             CbsshWorkspaceTransport.connect(config),
@@ -47,7 +49,13 @@ class DenEmulatorTestActivity : ComponentActivity() {
                 DenScreen(viewModel)
             }
         }
+        if (restoreOnCreate()) {
+            viewModel.restoreReconnect()
+        }
     }
+
+    protected open fun restoreOnCreate(): Boolean =
+        intent.getBooleanExtra(EXTRA_RESTORE_ON_CREATE, false)
 
     private fun readCommandPrefix(): String {
         val properties = Properties()
@@ -74,6 +82,10 @@ class DenEmulatorTestActivity : ComponentActivity() {
                 "XDG_CACHE_HOME=$runtimeDir/cache",
             ),
         ) + " "
+    }
+
+    companion object {
+        const val EXTRA_RESTORE_ON_CREATE = "restore_on_create"
     }
 }
 

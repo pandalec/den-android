@@ -17,14 +17,18 @@ import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.DenViewModelFactory
 import de.pandale.den.android.ui.SharedPreferencesKnownHostStore
+import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 
 class MainActivity : ComponentActivity() {
     private var waitingForLocalNetworkPermission = false
+
+    private val reconnectStore by lazy { SharedPreferencesReconnectStore(applicationContext) }
 
     private val viewModel: DenViewModel by lazy {
         val factory = DenViewModelFactory(
             SharedPreferencesDenHostKeyStore(applicationContext),
             SharedPreferencesKnownHostStore(applicationContext),
+            reconnectStore,
         )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }
@@ -39,12 +43,42 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val reconnectPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            waitingForLocalNetworkPermission = false
+            if (granted) {
+                viewModel.restoreReconnect()
+            } else {
+                viewModel.onLocalNetworkPermissionDenied()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
                 DenScreen(viewModel, onConnect = ::connectToHost)
             }
+        }
+        if (reconnectStore.load() != null) {
+            restoreReconnect()
+        }
+    }
+
+    private fun restoreReconnect() {
+        if (waitingForLocalNetworkPermission) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 37 &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_LOCAL_NETWORK,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            waitingForLocalNetworkPermission = true
+            reconnectPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else {
+            viewModel.restoreReconnect()
         }
     }
 
