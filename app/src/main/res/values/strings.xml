@@ -34,6 +34,7 @@
     <string name="workspaces_refresh">Refresh</string>
     <string name="workspaces_disconnect">Disconnect</string>
     <string name="menu_workspaces">Workspaces</string>
+    <string name="menu_actions">Workspace actions</string>
     <string name="menu_reconnect">Reconnect</string>
     <string name="menu_disconnect">Disconnect</string>
     <string name="attached_error">Error: %1$s</string>

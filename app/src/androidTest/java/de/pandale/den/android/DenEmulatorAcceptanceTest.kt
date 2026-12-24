@@ -6,10 +6,13 @@ import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -104,9 +107,16 @@ class DenEmulatorAcceptanceTest {
                 assertVisibleText(tab.title)
             }
             captureScreenshot("shot-tabstrip.png")
+            composeRule.onNodeWithContentDescription("Workspace actions").assertIsDisplayed()
 
-            viewModel.selectTab("$workspace:editor")
+            val editorTitle = attached.tabs.single { it.session == "$workspace:editor" }.title
+            val rootTitle = attached.tabs.single { it.session == workspace }.title
+            clickTab(editorTitle)
             awaitState { it.selectedTab == "$workspace:editor" }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(editorTitle).assertIsSelected()
+            composeRule.onNodeWithText(rootTitle).assertIsNotSelected()
+            captureScreenshot("shot-tabstrip-selected.png")
 
             viewModel.detach()
             awaitState { it.page == DenPage.CONNECT && !it.busy }
@@ -115,6 +125,37 @@ class DenEmulatorAcceptanceTest {
             val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
             assertEquals(before.legs, after.legs)
             assertEquals(namesBefore, runBlocking { readZmxNames(current) })
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun overflowMenuListsAndRunsWorkspaceActions() {
+        val workspace = "android-emulator-menu-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createWorkspace(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Workspaces").assertIsDisplayed()
+            composeRule.onNodeWithText("Reconnect").assertIsDisplayed()
+            composeRule.onNodeWithText("Disconnect").assertIsDisplayed()
+            captureScreenshot("shot-tab-menu.png")
+            composeRule.onNodeWithText("Disconnect").performClick()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
         }
@@ -326,7 +367,7 @@ class DenEmulatorAcceptanceTest {
             Thread.sleep(50)
             composeRule.waitForIdle()
         }
-        composeRule.onNodeWithText(title, useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText(title).performScrollTo().performClick()
         composeRule.waitForIdle()
     }
 
@@ -385,6 +426,7 @@ class DenEmulatorAcceptanceTest {
     }
 
     private fun assertVisibleText(text: String) {
+        composeRule.waitForIdle()
         composeRule.onNodeWithText(text, useUnmergedTree = true)
             .performScrollTo()
             .assertIsDisplayed()
