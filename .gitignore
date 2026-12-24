@@ -9,4 +9,6 @@ captures/
 *.aab
 *.keystore
 *.jks
+*.p12
+*.pfx
 .DS_Store
