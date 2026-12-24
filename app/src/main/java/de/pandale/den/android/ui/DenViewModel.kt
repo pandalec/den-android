@@ -253,6 +253,14 @@ class DenViewModel(
                         )
                     }
                 }
+                if (mutableState.value.page == DenPage.ATTACHED) {
+                    val saveFailure = saveReconnectStore(state.plan.workspace, selected)
+                    if (saveFailure != null) {
+                        mutableState.update {
+                            it.copy(errorText = "Could not save auto reconnect: $saveFailure")
+                        }
+                    }
+                }
             }
         }
 
@@ -352,37 +360,50 @@ class DenViewModel(
             is ConnectFormResult.Invalid -> mutableState.update {
                 it.copy(form = it.form.copy(errors = result.errors))
             }
-            is ConnectFormResult.Valid -> {
-                val clearFailure = clearReconnectStore()
-                if (clearFailure == null) {
-                    launchConnect(result.config)
-                } else {
-                    mutableState.update {
-                        it.copy(connectError = "Could not clear auto reconnect: $clearFailure")
-                    }
-                }
-            }
+            is ConnectFormResult.Valid -> launchConnect(result.config)
         }
     }
 
     fun restoreReconnect() {
-        if (cleared || session != null || pendingHostKey != null || mutableState.value.busy ||
-            mutableState.value.page != DenPage.CONNECT
-        ) {
+        if (!canRestoreReconnect()) {
             return
         }
-        val request = try {
-            reconnectStore.load()
-        } catch (error: Exception) {
-            mutableState.update {
-                it.copy(connectError = "Could not load auto reconnect: ${error.describe()}")
+        launchOperation {
+            val request = try {
+                reconnectStore.load()
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(connectError = "Could not load auto reconnect: ${error.describe()}")
+                }
+                return@launchOperation
             }
-            return
-        }
-        if (request != null) {
-            launchConnect(request.config, restore = request)
+            if (request != null) {
+                performConnect(request.config, restore = request)
+            }
         }
     }
+
+    fun restoreReconnect(request: ReconnectRequest) {
+        if (!canRestoreReconnect()) {
+            return
+        }
+        launchOperation {
+            performConnect(request.config, restore = request)
+        }
+    }
+
+    fun onReconnectLoadFailure() {
+        if (!canRestoreReconnect()) {
+            return
+        }
+        mutableState.update {
+            it.copy(connectError = "Could not read auto reconnect; saved data was kept.")
+        }
+    }
+
+    private fun canRestoreReconnect(): Boolean =
+        !cleared && session == null && pendingHostKey == null && !mutableState.value.busy &&
+            mutableState.value.page == DenPage.CONNECT
 
     fun onLocalNetworkPermissionDenied() {
         if (cleared || session != null) {
@@ -408,12 +429,13 @@ class DenViewModel(
     }
 
     fun cancelHostKeyAcknowledgment() {
+        val pending = pendingHostKey ?: return
         pendingHostKey = null
-        val clearFailure = clearReconnectStore()
+        val clearFailure = if (pending.restore != null) clearReconnectStore() else null
         mutableState.update {
             it.copy(
                 hostKeyPrompt = null,
-                connectError = clearFailure?.let { failure -> "Could not clear auto reconnect: $failure"},
+                connectError = clearFailure?.let { failure -> "Could not clear auto reconnect: $failure" },
             )
         }
     }
@@ -424,53 +446,97 @@ class DenViewModel(
         restore: ReconnectRequest? = null,
     ) {
         launchOperation {
-            if (cleared || session != null || mutableState.value.page != DenPage.CONNECT) {
-                return@launchOperation
+            performConnect(config, acknowledgedKey, restore)
+        }
+    }
+
+    private suspend fun performConnect(
+        config: DenSshConfig,
+        acknowledgedKey: PublicKey? = null,
+        restore: ReconnectRequest? = null,
+    ) {
+        if (cleared || session != null || mutableState.value.page != DenPage.CONNECT) {
+            return
+        }
+        var created: DenClientSession? = null
+        try {
+            val keyToPersist: PublicKey?
+            val resolvedConfig = if (acknowledgedKey != null) {
+                keyToPersist = acknowledgedKey
+                config.withHostKey(acknowledgedKey)
+            } else if (config.hostKey == null && config.password != null) {
+                keyToPersist = null
+                val remembered = hostKeyStore.load(config.host, config.port)
+                if (remembered == null) config else config.withHostKey(remembered)
+            } else {
+                keyToPersist = if (config.password != null) config.hostKey else null
+                config
             }
-            var created: DenClientSession? = null
-            try {
-                val keyToPersist: PublicKey?
-                val resolvedConfig = if (acknowledgedKey != null) {
-                    keyToPersist = acknowledgedKey
-                    config.withHostKey(acknowledgedKey)
-                } else if (config.hostKey == null && config.password != null) {
-                    keyToPersist = null
-                    val remembered = hostKeyStore.load(config.host, config.port)
-                    if (remembered == null) config else config.withHostKey(remembered)
+            val transport = transportFactory(resolvedConfig)
+            val generation = nextGeneration()
+            val newSession = DenClientSession(transport, scope, createListener(generation))
+            created = newSession
+            if (keyToPersist != null) {
+                hostKeyStore.save(config.host, config.port, keyToPersist)
+            }
+            val workspaces = newSession.listWorkspaces()
+            val published = synchronized(lifecycleLock) {
+                if (cleared) {
+                    false
                 } else {
-                    keyToPersist = if (config.password != null) config.hostKey else null
-                    config
+                    session = newSession
+                    retainedConfig = resolvedConfig
+                    activeGeneration = generation
+                    true
                 }
-                val transport = transportFactory(resolvedConfig)
-                val generation = nextGeneration()
-                val newSession = DenClientSession(transport, scope, createListener(generation))
-                created = newSession
-                if (keyToPersist != null) {
-                    hostKeyStore.save(config.host, config.port, keyToPersist)
-                }
-                val workspaces = newSession.listWorkspaces()
-                val published = synchronized(lifecycleLock) {
-                    if (cleared) {
-                        false
-                    } else {
-                        session = newSession
-                        retainedConfig = resolvedConfig
-                        activeGeneration = generation
-                        true
-                    }
-                }
-                if (!published) {
-                    return@launchOperation
-                }
-                created = null
-                rememberKnownHost(resolvedConfig)
-                currentRoutePath = null
-                buffers.clear()
-                if (restore == null) {
+            }
+            if (!published) {
+                return
+            }
+            created = null
+            if (restore == null) {
+                val clearFailure = clearReconnectStore()
+                if (clearFailure != null) {
+                    performDetach(null, clearReconnect = false)
                     mutableState.update {
-                        it.copy(
-                            page = DenPage.WORKSPACES,
-                            form = it.form.copy(
+                        it.copy(connectError = "Could not clear previous auto reconnect: $clearFailure")
+                    }
+                    return
+                }
+            }
+            rememberKnownHost(resolvedConfig)
+            currentRoutePath = null
+            buffers.clear()
+            if (restore == null) {
+                mutableState.update {
+                    it.copy(
+                        page = DenPage.WORKSPACES,
+                        form = it.form.copy(
+                            privateKey = "",
+                            passphrase = "",
+                            password = "",
+                            errors = emptyMap(),
+                        ),
+                        connectError = null,
+                        hostKeyPrompt = null,
+                        workspaces = workspaces.toRows(),
+                        listError = null,
+                        closeRequestedWorkspace = null,
+                    )
+                }
+            } else {
+                try {
+                    val route = newSession.createRoute()
+                    var attached = newSession.takeover(restore.workspace, route)
+                    if (restore.selectedTab != attached.selected.identity.name &&
+                        attached.plan.renderTabs.any { it.identity.name == restore.selectedTab }
+                    ) {
+                        newSession.select(restore.selectedTab)
+                        attached = checkNotNull(newSession.state())
+                    }
+                    mutableState.update { current ->
+                        current.withAttached(attached).copy(
+                            form = current.form.copy(
                                 privateKey = "",
                                 passphrase = "",
                                 password = "",
@@ -478,89 +544,65 @@ class DenViewModel(
                             ),
                             connectError = null,
                             hostKeyPrompt = null,
-                            workspaces = workspaces.toRows(),
-                            listError = null,
                             closeRequestedWorkspace = null,
                         )
                     }
-                } else {
-                    try {
-                        val route = newSession.createRoute()
-                        var attached = newSession.takeover(restore.workspace, route)
-                        if (restore.selectedTab != attached.selected.identity.name &&
-                            attached.plan.renderTabs.any { it.identity.name == restore.selectedTab }
-                        ) {
-                            newSession.select(restore.selectedTab)
-                            attached = checkNotNull(newSession.state())
-                        }
-                        mutableState.update { current ->
-                            current.withAttached(attached).copy(
-                                form = current.form.copy(
-                                    privateKey = "",
-                                    passphrase = "",
-                                    password = "",
-                                    errors = emptyMap(),
-                                ),
-                                connectError = null,
-                                hostKeyPrompt = null,
-                                closeRequestedWorkspace = null,
-                            )
-                        }
-                        val saveFailure = saveReconnectStore(
-                            attached.plan.workspace,
-                            attached.selected.identity.name,
-                        )
-                        if (saveFailure != null) {
-                            mutableState.update {
-                                it.copy(errorText = "Could not save auto reconnect: $saveFailure")
-                            }
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Throwable) {
-                        performDetach(null)
+                    val saveFailure = saveReconnectStore(
+                        attached.plan.workspace,
+                        attached.selected.identity.name,
+                    )
+                    if (saveFailure != null) {
                         mutableState.update {
-                            it.copy(connectError = "Auto reconnect failed: ${error.describe()}")
+                            it.copy(errorText = "Could not save auto reconnect: $saveFailure")
                         }
                     }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: SshHostKeyUnknownException) {
-                if (acknowledgedKey == null && config.hostKey == null && config.password != null) {
-                    pendingHostKey = PendingHostKey(config, error.key, restore)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    performDetach(null, clearReconnect = false)
                     mutableState.update {
                         it.copy(
-                            hostKeyPrompt = HostKeyPromptState(
-                                host = config.host,
-                                port = config.port,
-                                keyType = error.key.type,
-                                fingerprint = KeyFingerprint.sha256(error.key.encoded),
-                            ),
-                            connectError = null,
+                            connectError = "Auto reconnect failed; saved login kept: ${error.describe()}",
                         )
                     }
-                } else {
-                    pendingHostKey = null
-                    mutableState.update {
-                        it.copy(hostKeyPrompt = null, connectError = error.describe())
-                    }
                 }
-            } catch (error: Throwable) {
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: SshHostKeyUnknownException) {
+            if (acknowledgedKey == null && config.hostKey == null && config.password != null) {
+                pendingHostKey = PendingHostKey(config, error.key, restore)
+                mutableState.update {
+                    it.copy(
+                        hostKeyPrompt = HostKeyPromptState(
+                            host = config.host,
+                            port = config.port,
+                            keyType = error.key.type,
+                            fingerprint = KeyFingerprint.sha256(error.key.encoded),
+                        ),
+                        connectError = null,
+                    )
+                }
+            } else {
                 pendingHostKey = null
                 mutableState.update {
                     it.copy(hostKeyPrompt = null, connectError = error.describe())
                 }
-            } finally {
-                val leaked = created
-                if (leaked != null) {
-                    withContext(NonCancellable) {
-                        try {
-                            leaked.detach()
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (closeError: Throwable) {
-                        }
+            }
+        } catch (error: Throwable) {
+            pendingHostKey = null
+            mutableState.update {
+                it.copy(hostKeyPrompt = null, connectError = error.describe())
+            }
+        } finally {
+            val leaked = created
+            if (leaked != null) {
+                withContext(NonCancellable) {
+                    try {
+                        leaked.detach()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (closeError: Throwable) {
                     }
                 }
             }
@@ -781,17 +823,13 @@ class DenViewModel(
             }
             try {
                 val workspaces = current.listWorkspaces()
-                val clearFailure = clearReconnectStore()
-                    ?.let { failure -> "Could not clear auto reconnect: $failure" }
                 buffers.clear()
                 terminals.clear()
                 mutableState.update {
                     it.copy(
                         page = DenPage.WORKSPACES,
                         workspaces = workspaces.toRows(),
-                        listError = listOfNotNull(releaseFailure, clearFailure)
-                            .joinToString("; ")
-                            .ifEmpty { null },
+                        listError = releaseFailure,
                         workspace = null,
                         attachedCount = 0,
                         tabs = emptyList(),
@@ -822,7 +860,10 @@ class DenViewModel(
         launchOperation { performDetach(null) }
     }
 
-    private suspend fun performDetach(closeRequestedWorkspace: String?) {
+    private suspend fun performDetach(
+        closeRequestedWorkspace: String?,
+        clearReconnect: Boolean = true,
+    ) {
         val current = session
         var failure: String? = null
         if (current != null) {
@@ -844,8 +885,11 @@ class DenViewModel(
         currentRoutePath = null
         buffers.clear()
         pendingHostKey = null
-        val clearFailure = clearReconnectStore()
-            ?.let { failure -> "Could not clear auto reconnect: $failure" }
+        val clearFailure = if (clearReconnect) {
+            clearReconnectStore()?.let { failure -> "Could not clear auto reconnect: $failure" }
+        } else {
+            null
+        }
         mutableState.update {
             it.copy(
                 page = DenPage.CONNECT,

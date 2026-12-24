@@ -25,6 +25,7 @@ data class ReconnectRequest(
 )
 
 interface ReconnectStore {
+    fun hasSavedRequest(): Boolean
     fun load(): ReconnectRequest?
     fun save(request: ReconnectRequest)
     fun clear()
@@ -32,6 +33,9 @@ interface ReconnectStore {
 
 class InMemoryReconnectStore : ReconnectStore {
     private var request: ReconnectRequest? = null
+
+    @Synchronized
+    override fun hasSavedRequest(): Boolean = request != null
 
     @Synchronized
     override fun load(): ReconnectRequest? = request
@@ -101,6 +105,9 @@ class SharedPreferencesReconnectStore(context: Context) : ReconnectStore {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
     @Synchronized
+    override fun hasSavedRequest(): Boolean = preferences.contains(REQUEST_KEY)
+
+    @Synchronized
     override fun load(): ReconnectRequest? {
         val payload = preferences.getString(REQUEST_KEY, null) ?: return null
         return try {
@@ -113,12 +120,8 @@ class SharedPreferencesReconnectStore(context: Context) : ReconnectStore {
             val plaintext = cipher.doFinal(encrypted)
             val request = ReconnectCodec.decode(String(plaintext, StandardCharsets.UTF_8))
             plaintext.fill(0)
-            if (request == null) {
-                preferences.edit().remove(REQUEST_KEY).commit()
-            }
             request
         } catch (error: Exception) {
-            preferences.edit().remove(REQUEST_KEY).commit()
             null
         }
     }

@@ -1,7 +1,9 @@
 package de.pandale.den.android
 
+import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import android.util.Base64
 import android.util.Log
 import android.view.KeyEvent
@@ -250,6 +252,12 @@ class DenEmulatorAcceptanceTest {
             val ciphertext = Base64.decode(payload.substringAfter('.'), Base64.NO_WRAP)
             assertFalse(String(ciphertext, Charsets.ISO_8859_1).contains(config.privateKey))
 
+            if (Build.VERSION.SDK_INT >= 37) {
+                InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                    InstrumentationRegistry.getInstrumentation().targetContext.packageName,
+                    Manifest.permission.ACCESS_LOCAL_NETWORK,
+                )
+            }
             composeRule.activity.intent.putExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE, true)
             composeRule.activity.viewModelStore.clear()
             Thread.sleep(1000)
@@ -274,6 +282,40 @@ class DenEmulatorAcceptanceTest {
             assertNull(preferences.getString(SharedPreferencesReconnectStore.REQUEST_KEY, null))
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun corruptAutoReconnectShowsErrorAndRetainsPayload() {
+        val preferences = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences(
+            SharedPreferencesReconnectStore.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        val message = "Could not read auto reconnect; saved data was kept."
+        preferences.edit().clear().commit()
+        try {
+            preferences.edit().putString(SharedPreferencesReconnectStore.REQUEST_KEY, "corrupt").commit()
+            composeRule.activity.intent.putExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE, true)
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+
+            assertTrue(
+                composeRule.activity.intent.getBooleanExtra(
+                    DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE,
+                    false,
+                ),
+            )
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithText("Error: $message", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.onNodeWithText("Connect to a den host").assertIsDisplayed()
+            composeRule.onNodeWithText("Error: $message", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals("corrupt", preferences.getString(SharedPreferencesReconnectStore.REQUEST_KEY, null))
+        } finally {
+            composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
+            preferences.edit().clear().commit()
         }
     }
 
@@ -348,6 +390,7 @@ class DenEmulatorAcceptanceTest {
             composeRule.onNodeWithText("Dark").assertIsSelected()
             val darkLuminance = rootBackgroundLuminance()
             captureScreenshot("shot-theme-dark.png")
+            captureDeviceScreenshot("shot-theme-dark-device.png")
             assertTrue(
                 "light=$lightLuminance dark=$darkLuminance",
                 lightLuminance > 0.5 && darkLuminance < 0.5 && darkLuminance < lightLuminance,
@@ -646,6 +689,10 @@ class DenEmulatorAcceptanceTest {
                     .isEmpty()
             }
             assertEquals(editorSession, viewModel.state.value.selectedTab)
+
+            composeRule.onNodeWithContentDescription("Tab overview").performClick()
+            composeRule.onNodeWithText("Tabs").assertIsDisplayed()
+            captureDeviceScreenshot("shot-tab-overview-device.png")
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
         }
@@ -952,6 +999,11 @@ class DenEmulatorAcceptanceTest {
     private fun captureScreenshot(name: String) {
         composeRule.waitForIdle()
         saveScreenshot(composeRule.onRoot().captureToImage().asAndroidBitmap(), name)
+    }
+
+    private fun captureDeviceScreenshot(name: String) {
+        composeRule.waitForIdle()
+        saveScreenshot(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot(), name)
     }
 
     private fun saveScreenshot(image: Bitmap, name: String) {

@@ -44,15 +44,24 @@ open class DenEmulatorTestActivity : ComponentActivity() {
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }
 
+    private lateinit var reconnectLauncher: ReconnectLaunchController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        reconnectLauncher = ReconnectLaunchController(
+            activity = this,
+            store = SharedPreferencesReconnectStore(applicationContext),
+            onRestore = { request -> viewModel.restoreReconnect(request) },
+            onDenied = { viewModel.onLocalNetworkPermissionDenied() },
+            onInvalid = { viewModel.onReconnectLoadFailure() },
+        )
         setContent {
             DenAppTheme(viewModel) {
                 DenScreen(viewModel)
             }
         }
         if (restoreOnCreate()) {
-            viewModel.restoreReconnect()
+            reconnectLauncher.onCreate()
         }
     }
 

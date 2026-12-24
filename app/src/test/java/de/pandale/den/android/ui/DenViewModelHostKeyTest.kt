@@ -111,6 +111,74 @@ class DenViewModelHostKeyTest {
     }
 
     @Test
+    fun cancelManualPromptKeepsPreviousReconnect() = runBlocking {
+        val presented = OpenSshPublicKey.parse(KEY_LINE)
+        val hostKeys = InMemoryDenHostKeyStore()
+        val reconnectStore = InMemoryReconnectStore()
+        val previous = ReconnectRequest(
+            "ws-one",
+            "ws-one:editor",
+            DenSshConfig(
+                host = HOST,
+                username = "panda",
+                hostKey = null,
+                password = "previous",
+            ),
+        )
+        reconnectStore.save(previous)
+        val store = ViewModelStore()
+        val target = viewModel(store, hostKeys, reconnectStore) {
+            throw SshHostKeyUnknownException(presented)
+        }
+        try {
+            fillForm(target)
+            target.connect()
+            awaitUntil { target.state.value.hostKeyPrompt != null && !target.state.value.busy }
+
+            target.cancelHostKeyAcknowledgment()
+
+            assertNull(target.state.value.hostKeyPrompt)
+            assertEquals(previous, reconnectStore.load())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun cancelRestorePromptClearsSavedRequest() = runBlocking {
+        val presented = OpenSshPublicKey.parse(KEY_LINE)
+        val hostKeys = InMemoryDenHostKeyStore()
+        val reconnectStore = InMemoryReconnectStore()
+        reconnectStore.save(
+            ReconnectRequest(
+                "ws-one",
+                "ws-one:editor",
+                DenSshConfig(
+                    host = HOST,
+                    username = "panda",
+                    hostKey = null,
+                    password = "previous",
+                ),
+            ),
+        )
+        val store = ViewModelStore()
+        val target = viewModel(store, hostKeys, reconnectStore) {
+            throw SshHostKeyUnknownException(presented)
+        }
+        try {
+            target.restoreReconnect()
+            awaitUntil { target.state.value.hostKeyPrompt != null && !target.state.value.busy }
+
+            target.cancelHostKeyAcknowledgment()
+
+            assertNull(target.state.value.hostKeyPrompt)
+            assertNull(reconnectStore.load())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun failedAcknowledgmentDoesNotPersistKey() = runBlocking {
         val presented = OpenSshPublicKey.parse(KEY_LINE)
         val hostKeys = InMemoryDenHostKeyStore()
@@ -206,6 +274,7 @@ class DenViewModelHostKeyTest {
     private fun viewModel(
         store: ViewModelStore,
         hostKeys: DenHostKeyStore,
+        reconnectStore: ReconnectStore = InMemoryReconnectStore(),
         transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport,
     ): DenViewModel {
         val factory = object : ViewModelProvider.Factory {
@@ -213,6 +282,7 @@ class DenViewModelHostKeyTest {
                 return modelClass.cast(
                     DenViewModel(
                         hostKeyStore = hostKeys,
+                        reconnectStore = reconnectStore,
                         transportFactory = transportFactory,
                     ),
                 )!!

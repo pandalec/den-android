@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.connectbot.terminal.TerminalDimensions
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,6 +91,7 @@ private class NavTransport : RouteBridgeTransport {
     var closeCount = 0
     var failDetachViewer = false
     var failList = false
+    var failRoute = false
 
     override suspend fun exec(command: String): CommandResult {
         if (failList && command == DenCommand.list()) {
@@ -113,6 +115,9 @@ private class NavTransport : RouteBridgeTransport {
     }
 
     override suspend fun openRouteBridge(command: String): RouteBridge {
+        if (failRoute) {
+            throw IllegalStateException("route failure")
+        }
         return NavBridge().also { bridges += it }
     }
 
@@ -140,8 +145,9 @@ class DenViewModelNavigationTest {
     @Test
     fun backToWorkspacesListsAgainAndAllowsNewTakeover() = runBlocking {
         val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
         val viewModelStore = ViewModelStore()
-        val target = viewModel(viewModelStore, transport)
+        val target = viewModel(viewModelStore, transport, reconnectStore)
         try {
             connect(target)
             awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
@@ -160,6 +166,7 @@ class DenViewModelNavigationTest {
             assertEquals(0, transport.closeCount)
             assertTrue(transport.legs.all { it.closed })
             assertTrue(transport.bridges.all { it.closed })
+            assertEquals(WORKSPACE, reconnectStore.load()?.workspace)
 
             target.takeover(WORKSPACE)
             val reattached = awaitUntil(target) { it.page == DenPage.ATTACHED && !it.busy }
@@ -248,6 +255,82 @@ class DenViewModelNavigationTest {
         }
     }
 
+    @Test
+    fun transientRestoreFailureKeepsSavedLogin() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            attachWorkspace(first)
+            firstStore.clear()
+            transport.failRoute = true
+
+            second.restoreReconnect()
+
+            val failed = awaitUntil(second) {
+                it.page == DenPage.CONNECT && !it.busy && it.connectError != null
+            }
+            assertTrue(failed.connectError.orEmpty().contains("saved login kept"))
+            assertEquals(WORKSPACE, reconnectStore.load()?.workspace)
+            assertTrue(reconnectStore.hasSavedRequest())
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
+    @Test
+    fun failedManualConnectKeepsPreviousLogin() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            attachWorkspace(first)
+            firstStore.clear()
+            transport.failList = true
+
+            connect(second)
+
+            val failed = awaitUntil(second) {
+                it.page == DenPage.CONNECT && !it.busy && it.connectError != null
+            }
+            assertEquals("list failure", failed.connectError)
+            assertEquals(WORKSPACE, reconnectStore.load()?.workspace)
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
+    @Test
+    fun successfulManualConnectClearsPreviousLoginAfterPublishing() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            attachWorkspace(first)
+            firstStore.clear()
+
+            connect(second)
+
+            awaitUntil(second) { it.page == DenPage.WORKSPACES && !it.busy }
+            assertNull(reconnectStore.load())
+            assertFalse(reconnectStore.hasSavedRequest())
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
     private fun viewModel(
         store: ViewModelStore,
         transport: NavTransport,
@@ -266,6 +349,13 @@ class DenViewModelNavigationTest {
             }
         }
         return ViewModelProvider(store, factory)[DenViewModel::class.java]
+    }
+
+    private suspend fun attachWorkspace(target: DenViewModel) {
+        connect(target)
+        awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
+        target.takeover(WORKSPACE)
+        awaitUntil(target) { it.page == DenPage.ATTACHED && !it.busy }
     }
 
     private fun connect(target: DenViewModel) {
