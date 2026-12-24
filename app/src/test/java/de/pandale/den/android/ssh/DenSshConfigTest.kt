@@ -48,12 +48,48 @@ class DenSshConfigTest {
         }
     }
 
-    private fun config(host: String): DenSshConfig {
+    @Test
+    fun acceptsPasswordWithoutPrivateKey() {
+        config(host = "10.0.0.1", privateKeyData = "", hostKey = null, password = "secret")
+    }
+
+    @Test
+    fun privateKeyRequiresPinnedHostKey() {
+        assertThrows(IllegalArgumentException::class.java) {
+            config(host = "10.0.0.1", hostKey = null)
+        }
+    }
+
+    @Test
+    fun rejectsMissingEmptyAndAmbiguousAuthentication() {
+        assertThrows(IllegalArgumentException::class.java) {
+            config(host = "10.0.0.1", privateKeyData = " ")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            config(host = "10.0.0.1", privateKeyData = "", password = "")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            config(host = "10.0.0.1", password = "secret")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            config(host = "10.0.0.1", privateKeyData = "", password = "secret", passphrase = "x")
+        }
+    }
+
+    private fun config(
+        host: String,
+        privateKeyData: String = "key",
+        hostKey: PublicKey? = PublicKey("ssh-ed25519", byteArrayOf(1)),
+        password: String? = null,
+        passphrase: String? = null,
+    ): DenSshConfig {
         return DenSshConfig(
             host = host,
             username = "panda",
-            privateKeyData = "key",
-            hostKey = PublicKey("ssh-ed25519", byteArrayOf(1)),
+            privateKeyData = privateKeyData,
+            hostKey = hostKey,
+            passphrase = passphrase,
+            password = password,
         )
     }
 }

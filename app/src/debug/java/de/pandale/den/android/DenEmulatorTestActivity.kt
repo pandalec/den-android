@@ -13,6 +13,7 @@ import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
 import de.pandale.den.android.ssh.CbsshWorkspaceTransport
+import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
 import java.io.File
@@ -25,7 +26,9 @@ class DenEmulatorTestActivity : ComponentActivity() {
         val factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return modelClass.cast(
-                    DenViewModel { config ->
+                    DenViewModel(
+                        hostKeyStore = SharedPreferencesDenHostKeyStore(applicationContext),
+                    ) { config ->
                         PrefixedRouteBridgeTransport(
                             CbsshWorkspaceTransport.connect(config),
                             commandPrefix,

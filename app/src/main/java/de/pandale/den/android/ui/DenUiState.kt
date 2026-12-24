@@ -16,11 +16,19 @@ data class TabRowState(
     val title: String,
 )
 
+data class HostKeyPromptState(
+    val host: String,
+    val port: Int,
+    val keyType: String,
+    val fingerprint: String,
+)
+
 data class DenUiState(
     val page: DenPage = DenPage.CONNECT,
     val busy: Boolean = false,
     val form: ConnectFormState = ConnectFormState(),
     val connectError: String? = null,
+    val hostKeyPrompt: HostKeyPromptState? = null,
     val workspaces: List<WorkspaceRowState> = emptyList(),
     val listError: String? = null,
     val workspace: String? = null,

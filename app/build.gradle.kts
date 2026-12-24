@@ -15,8 +15,8 @@ android {
         applicationId = "de.pandale.den.android"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -78,5 +78,15 @@ afterEvaluate {
         testClassesDirs = debugUnitTest.get().testClassesDirs
         classpath = debugUnitTest.get().classpath
         include("**/*IntegrationTest.class")
+        exclude("**/CbsshPasswordIntegrationTest.class")
+    }
+
+    tasks.register<Test>("sshPasswordIntegrationTest") {
+        group = "verification"
+        description = "Run password SSH integration tests against the isolated password fixture."
+        outputs.upToDateWhen { false }
+        testClassesDirs = debugUnitTest.get().testClassesDirs
+        classpath = debugUnitTest.get().classpath
+        include("**/CbsshPasswordIntegrationTest.class")
     }
 }

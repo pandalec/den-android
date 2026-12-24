@@ -3,11 +3,17 @@ package de.pandale.den.android.ui
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.OpenSshPublicKey
 
+enum class ConnectAuthMethod {
+    PRIVATE_KEY,
+    PASSWORD,
+}
+
 enum class ConnectField {
     HOST,
     PORT,
     USERNAME,
     PRIVATE_KEY,
+    PASSWORD,
     HOST_KEY,
 }
 
@@ -25,6 +31,8 @@ data class ConnectFormInput(
     val privateKey: String,
     val hostKey: String,
     val passphrase: String,
+    val authMethod: ConnectAuthMethod = ConnectAuthMethod.PRIVATE_KEY,
+    val password: String = "",
 )
 
 data class ConnectFormState(
@@ -34,6 +42,8 @@ data class ConnectFormState(
     val privateKey: String = "",
     val hostKey: String = "",
     val passphrase: String = "",
+    val authMethod: ConnectAuthMethod = ConnectAuthMethod.PRIVATE_KEY,
+    val password: String = "",
     val errors: Map<ConnectField, ConnectFieldError> = emptyMap(),
 ) {
     fun toInput(): ConnectFormInput = ConnectFormInput(
@@ -43,6 +53,8 @@ data class ConnectFormState(
         privateKey = privateKey,
         hostKey = hostKey,
         passphrase = passphrase,
+        authMethod = authMethod,
+        password = password,
     )
 }
 
@@ -70,13 +82,24 @@ object ConnectFormValidator {
         if (username.isEmpty()) {
             errors[ConnectField.USERNAME] = ConnectFieldError.REQUIRED
         }
-        if (input.privateKey.isBlank()) {
-            errors[ConnectField.PRIVATE_KEY] = ConnectFieldError.REQUIRED
+        when (input.authMethod) {
+            ConnectAuthMethod.PRIVATE_KEY -> {
+                if (input.privateKey.isBlank()) {
+                    errors[ConnectField.PRIVATE_KEY] = ConnectFieldError.REQUIRED
+                }
+            }
+            ConnectAuthMethod.PASSWORD -> {
+                if (input.password.isEmpty()) {
+                    errors[ConnectField.PASSWORD] = ConnectFieldError.REQUIRED
+                }
+            }
         }
         val hostKeyText = input.hostKey.trim()
         var parsedHostKey: org.connectbot.sshlib.PublicKey? = null
         if (hostKeyText.isEmpty()) {
-            errors[ConnectField.HOST_KEY] = ConnectFieldError.REQUIRED
+            if (input.authMethod == ConnectAuthMethod.PRIVATE_KEY) {
+                errors[ConnectField.HOST_KEY] = ConnectFieldError.REQUIRED
+            }
         } else {
             try {
                 parsedHostKey = OpenSshPublicKey.parse(hostKeyText)
@@ -87,14 +110,16 @@ object ConnectFormValidator {
         if (errors.isNotEmpty()) {
             return ConnectFormResult.Invalid(errors.toMap())
         }
+        val privateKeyAuth = input.authMethod == ConnectAuthMethod.PRIVATE_KEY
         val config = try {
             DenSshConfig(
                 host = host,
                 username = username,
-                privateKeyData = input.privateKey,
-                hostKey = checkNotNull(parsedHostKey),
+                privateKeyData = if (privateKeyAuth) input.privateKey else "",
+                hostKey = parsedHostKey,
                 port = checkNotNull(port),
-                passphrase = input.passphrase.ifEmpty { null },
+                passphrase = if (privateKeyAuth) input.passphrase.ifEmpty { null } else null,
+                password = if (privateKeyAuth) null else input.password,
             )
         } catch (error: IllegalArgumentException) {
             return ConnectFormResult.Invalid(

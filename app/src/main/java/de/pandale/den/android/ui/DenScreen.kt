@@ -13,9 +13,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -103,17 +105,53 @@ private fun ConnectPage(state: DenUiState, viewModel: DenViewModel, modifier: Mo
             supportingText = { FieldErrorText(state.form.errors, ConnectField.USERNAME) },
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = state.form.privateKey,
-            onValueChange = viewModel::onPrivateKeyChange,
-            label = { Text(stringResource(R.string.connect_private_key)) },
-            minLines = 4,
-            enabled = !state.busy,
-            isError = state.form.errors.containsKey(ConnectField.PRIVATE_KEY),
-            supportingText = { FieldErrorText(state.form.errors, ConnectField.PRIVATE_KEY) },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ConnectAuthMethod.entries.forEach { method ->
+                FilterChip(
+                    selected = state.form.authMethod == method,
+                    onClick = { viewModel.onAuthMethodChange(method) },
+                    label = { Text(stringResource(method.labelRes())) },
+                    enabled = !state.busy,
+                )
+            }
+        }
+        when (state.form.authMethod) {
+            ConnectAuthMethod.PRIVATE_KEY -> {
+                OutlinedTextField(
+                    value = state.form.privateKey,
+                    onValueChange = viewModel::onPrivateKeyChange,
+                    label = { Text(stringResource(R.string.connect_private_key)) },
+                    minLines = 4,
+                    enabled = !state.busy,
+                    isError = state.form.errors.containsKey(ConnectField.PRIVATE_KEY),
+                    supportingText = { FieldErrorText(state.form.errors, ConnectField.PRIVATE_KEY) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = state.form.passphrase,
+                    onValueChange = viewModel::onPassphraseChange,
+                    label = { Text(stringResource(R.string.connect_passphrase)) },
+                    singleLine = true,
+                    enabled = !state.busy,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            ConnectAuthMethod.PASSWORD -> {
+                OutlinedTextField(
+                    value = state.form.password,
+                    onValueChange = viewModel::onPasswordChange,
+                    label = { Text(stringResource(R.string.connect_password)) },
+                    singleLine = true,
+                    enabled = !state.busy,
+                    isError = state.form.errors.containsKey(ConnectField.PASSWORD),
+                    supportingText = { FieldErrorText(state.form.errors, ConnectField.PASSWORD) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
         OutlinedTextField(
             value = state.form.hostKey,
             onValueChange = viewModel::onHostKeyChange,
@@ -124,20 +162,51 @@ private fun ConnectPage(state: DenUiState, viewModel: DenViewModel, modifier: Mo
             supportingText = { FieldErrorText(state.form.errors, ConnectField.HOST_KEY) },
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
-            value = state.form.passphrase,
-            onValueChange = viewModel::onPassphraseChange,
-            label = { Text(stringResource(R.string.connect_passphrase)) },
-            singleLine = true,
-            enabled = !state.busy,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (state.form.authMethod == ConnectAuthMethod.PASSWORD) {
+            Text(
+                text = stringResource(R.string.connect_host_key_help),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         Button(onClick = viewModel::connect, enabled = !state.busy) {
             Text(stringResource(R.string.connect_button))
         }
         if (state.busy) {
             Text(stringResource(R.string.busy))
+        }
+        val prompt = state.hostKeyPrompt
+        if (prompt != null) {
+            AlertDialog(
+                onDismissRequest = viewModel::cancelHostKeyAcknowledgment,
+                title = { Text(stringResource(R.string.host_key_prompt_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.host_key_prompt_endpoint, prompt.host, prompt.port))
+                        Text(stringResource(R.string.host_key_prompt_type, prompt.keyType))
+                        Text(
+                            text = stringResource(R.string.host_key_prompt_fingerprint, prompt.fingerprint),
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(stringResource(R.string.host_key_prompt_notice))
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::acknowledgeHostKey,
+                        enabled = !state.busy,
+                    ) {
+                        Text(stringResource(R.string.host_key_acknowledge))
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(
+                        onClick = viewModel::cancelHostKeyAcknowledgment,
+                        enabled = !state.busy,
+                    ) {
+                        Text(stringResource(R.string.host_key_cancel))
+                    }
+                },
+            )
         }
     }
 }
@@ -323,6 +392,11 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
             }
         }
     }
+}
+
+private fun ConnectAuthMethod.labelRes(): Int = when (this) {
+    ConnectAuthMethod.PRIVATE_KEY -> R.string.connect_auth_private_key
+    ConnectAuthMethod.PASSWORD -> R.string.connect_auth_password
 }
 
 @Composable

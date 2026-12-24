@@ -5,20 +5,42 @@ import org.connectbot.sshlib.PublicKey
 class DenSshConfig(
     val host: String,
     val username: String,
-    val privateKeyData: String,
-    val hostKey: PublicKey,
+    val privateKeyData: String = "",
+    val hostKey: PublicKey?,
     val port: Int = 22,
     val passphrase: String? = null,
+    val password: String? = null,
 ) {
     init {
         require(host.isNotBlank()) { "SSH host is blank" }
         require(isPrivateLanIpv4(host)) { "SSH host must be a private IPv4 LAN address" }
         require(username.isNotBlank()) { "SSH username is blank" }
-        require(privateKeyData.isNotBlank()) { "SSH private key is blank" }
+        require(password == null || password.isNotEmpty()) { "SSH password is empty" }
+        require(privateKeyData.isNotBlank() != (password != null)) {
+            "SSH requires exactly one authentication method"
+        }
+        require(password == null || passphrase == null) {
+            "SSH passphrase requires private-key authentication"
+        }
+        require(hostKey != null || password != null) {
+            "SSH host key is required for private-key authentication"
+        }
         require(port in 1..65535) { "SSH port is invalid" }
-        require(hostKey.type.isNotBlank()) { "SSH host key type is blank" }
-        require(hostKey.encoded.isNotEmpty()) { "SSH host key is empty" }
+        if (hostKey != null) {
+            require(hostKey.type.isNotBlank()) { "SSH host key type is blank" }
+            require(hostKey.encoded.isNotEmpty()) { "SSH host key is empty" }
+        }
     }
+
+    fun withHostKey(key: PublicKey): DenSshConfig = DenSshConfig(
+        host = host,
+        username = username,
+        privateKeyData = privateKeyData,
+        hostKey = key,
+        port = port,
+        passphrase = passphrase,
+        password = password,
+    )
 }
 
 private fun isPrivateLanIpv4(host: String): Boolean {

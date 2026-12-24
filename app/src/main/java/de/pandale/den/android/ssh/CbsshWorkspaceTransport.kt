@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeout
 import org.connectbot.sshlib.AuthResult
 import org.connectbot.sshlib.ConnectResult
 import org.connectbot.sshlib.PortForwarder
+import org.connectbot.sshlib.PublicKey
 import org.connectbot.sshlib.SessionExit
 import org.connectbot.sshlib.SshClient
 import org.connectbot.sshlib.SshClientConfig
@@ -36,6 +37,10 @@ class SshTransportException(
     message: String,
     cause: Throwable? = null,
 ) : IOException(message, cause)
+
+class SshHostKeyUnknownException(
+    val key: PublicKey,
+) : IOException("SSH host key acknowledgment required")
 
 class CbsshWorkspaceTransport private constructor(
     private val client: SshClient,
@@ -51,15 +56,19 @@ class CbsshWorkspaceTransport private constructor(
                 SshClientConfig {
                     host = config.host
                     port = config.port
-                    hostKeyVerifier = PinnedHostKeyVerifier(config.hostKey)
+                    hostKeyVerifier = config.hostKey?.let(::PinnedHostKeyVerifier) ?: RejectAllHostKeyVerifier
                     autoDisconnectOnLastChannelClose = false
                 },
             )
             try {
                 when (val result = client.connect()) {
                     ConnectResult.Success -> Unit
-                    is ConnectResult.HostKeyRejected ->
+                    is ConnectResult.HostKeyRejected -> {
+                        if (config.hostKey == null) {
+                            throw SshHostKeyUnknownException(result.key)
+                        }
                         throw SshTransportException("SSH host key rejected")
+                    }
                     is ConnectResult.AlgorithmMismatch ->
                         throw SshTransportException("SSH algorithm mismatch: ${result.message}")
                     is ConnectResult.TransportError ->
@@ -67,18 +76,25 @@ class CbsshWorkspaceTransport private constructor(
                     is ConnectResult.ProtocolError ->
                         throw SshTransportException("SSH protocol failed: ${result.message}", result.cause)
                 }
-                when (val result = client.authenticatePublicKey(
-                    config.username,
-                    config.privateKeyData,
-                    config.passphrase,
-                )) {
+                val password = config.password
+                val authMethod = if (password == null) "public-key" else "password"
+                val authResult = if (password == null) {
+                    client.authenticatePublicKey(
+                        config.username,
+                        config.privateKeyData,
+                        config.passphrase,
+                    )
+                } else {
+                    client.authenticatePassword(config.username, password)
+                }
+                when (authResult) {
                     AuthResult.Success -> Unit
                     is AuthResult.Failure -> throw SshTransportException(
-                        "SSH public-key authentication rejected; allowed: ${result.allowedMethods.joinToString()}",
+                        "SSH $authMethod authentication rejected; allowed: ${authResult.allowedMethods.joinToString()}",
                     )
                     is AuthResult.Error -> throw SshTransportException(
-                        "SSH public-key authentication failed: ${result.message}",
-                        result.cause,
+                        "SSH $authMethod authentication failed: ${authResult.message}",
+                        authResult.cause,
                     )
                 }
                 return CbsshWorkspaceTransport(client)

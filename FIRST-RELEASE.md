@@ -3,9 +3,9 @@
 Status: authoritative working scope, 2026-12-23. Den pid listing,
 attach-existing/detach-viewer daemon operations, the attach-ready handshake and the
 generic host route bridge are implemented on `feat/android-attach-existing`. The
-verified checkpoint is the current private `main` slice on base `1d1c32e`, with 278
-passing hermetic tests, 18 passing real two-VM SSH integration tests, and ten passing
-on-device Android instrumentation tests. The worktree adds the binary route codec,
+verified 0.1.1 worktree is on private `main` base `c692539`, with 290 passing
+hermetic tests, 18 passing key-based and 3 passing password real SSH integration
+tests, and 16 passing on-device Android instrumentation tests. The worktree adds the binary route codec,
 no-PTY cbssh adapter, a typed ClientRequest endpoint (49 tests; independent re-review
 found no blocking, high, or medium issues), a client session (52 tests; named input
 cannot be redirected by host focus and host-driven tab mutations update UI state),
@@ -13,7 +13,8 @@ and a visible Compose Connect/list/takeover/tab/detach/reconnect workflow.
 Terminal rendering uses `org.connectbot:termlib:0.4.0` through a per-leg emulator
 registry; JNI loading, VT rendering, special keys, bracketed paste, resize ordering,
 and the 1000-line scrollback cap are proven on the emulator, including an end-to-end
-remote-PTY resize check. The headless
+remote-PTY resize check. Keyboard and resize callbacks use one ordered event pump;
+stale session/route events are dropped and event cancellation is isolated. The headless
 den-d VM runs host builds and verifies the APK label `Den`. The separate den-e
 emulator VM (4 vCPUs, 8 GiB RAM, 40 GiB disk) is booted and provisioned on the right
 niri output. Its API 37 x86_64 AVD passed real listing, takeover, tab switching,
@@ -24,7 +25,12 @@ keyboard/paste/resize, and the focused termlib proofs.
 
 On an Android emulator on the same LAN as an existing den host, the first app must:
 
-1. Connect with a user-configured SSH endpoint, public key, and pinned host key.
+1. Connect with a user-configured SSH endpoint and either an OpenSSH private key or
+   password. Private-key auth requires a pinned host key. Password auth accepts a
+   pinned or remembered key; on first use it shows the presented SHA-256 fingerprint
+   for acknowledgment, remembers that key per host and port after SSH authentication,
+   and rejects changed keys. After legitimate rotation, pasting the new key replaces
+   the remembered key after SSH authentication.
 2. List existing den workspaces and their real tab sessions.
 3. Attach to a selected existing tab and exchange terminal input/output.
 4. Switch between existing tabs without creating a workspace, tab, editor, or
@@ -266,11 +272,14 @@ one verifies exact old-route cleanup and the other drops the old transport first
 
 ## 5. Android transport and rendering spikes
 
-cbssh 0.6.16 is integrated in the app layer with strict in-memory host-key pinning,
-public-key authentication, persistent master connections, exec, PTY attach, concurrent
-attach stdout/stderr draining, resize, and remote forwarding. A current-upstream submodule was rejected because den-android
+cbssh 0.6.16 is integrated in the app layer with strict host-key pinning, public-key
+or password authentication, persistent master connections, exec, PTY attach, concurrent
+attach stdout/stderr draining, resize, and remote forwarding. Password auth also supports
+explicit first-use host-key acknowledgment with persistent per-host/port trust and
+changed-key rejection. A current-upstream submodule was rejected because den-android
 uses SHA-256 and upstream uses SHA-1; the stable Maven release is the tested version.
-Android runtime compatibility, especially Ktor networking, remains unproven.
+Android runtime compatibility, especially Ktor networking, is covered by emulator
+acceptance tests.
 
 Real payload status: two genuine OpenSSH runs in disposable den-c evidence
 `cbssh-payload-20261223-154759` passed with exact 300-byte and 500-byte binary payload
@@ -304,13 +313,14 @@ UNIX-socket bridge, or termlib rendering.
 Spike status: run 51346841435 passes the selected cbssh host-JVM tests and termlib's
 filtered `PipelineThreadingTest` after building the host JNI library. Read-only source
 review also verified that published termlib 0.4.0 is source-identical to the reviewed
-pin for `lib/src`. Integration evidence `ssh-run.qiPYRp` passes 11 real den-d-to-den-c
-tests, and current evidence `ssh-run.u24BJm` passes 18 tests using real den-c and the
-real route-helper against the exact final source, so the reverse UNIX route bridge is
-proven on the host JVM. Den-e evidence `emu-run.WzgWRnmr` passes ten tests on the
-Android runtime with the exact `run.c9ofTY` APKs: real takeover/tab/detach/reconnect,
-visible error/host-close behavior, a live remote-shell keyboard/paste/resize round
-trip, and the focused termlib JNI/VT/keys/paste/resize/scrollback proofs. Rotation,
+pin for `lib/src`. Current evidence `ssh-run.Ak3MwC` passes 18 key-based tests using
+real den-c and the real route-helper, and `password-run.hxDnWI` passes 3 isolated
+password/host-key tests, so the reverse UNIX route bridge and both auth methods are
+proven on the host JVM. Den-e evidence `emu-auth-run.BqA1i6` and
+`emu-regression-run.SrtwNT` pass 16 tests on the Android runtime with the exact
+`run.JkeHIG` APKs: real takeover/tab/detach/reconnect, visible error/host-close
+behavior, both auth methods and host-key acknowledgment, a live remote-shell
+keyboard/paste/resize round trip, and the focused termlib proofs. Rotation,
 network-drop, process-death, and dend-restart behavior remain unimplemented or
 unproven.
 
@@ -353,31 +363,32 @@ unproven.
 - Rotation, resize, tab switch, close, and process death do not kill remote sessions.
 - Paste, special keys, detach, and visible errors have focused UI tests.
 
-Implementation status: 278 hermetic tests pass in den-d evidence `run.c9ofTY`, and 18
-real two-VM tests pass in `ssh-run.u24BJm` (12 CbsshIntegration, 2
-DenClientSessionIntegration, 4 DenWorkspaceIntegration) using real den-c and the real
-route-helper against the exact same source, including a Close reply DATA + app CLOSE
-before the detach callback. A visible Compose Connect/list/takeover/tab/terminal/
-detach/reconnect workflow exists with real termlib VT rendering per leg. Den-e
-evidence `emu-run.WzgWRnmr` passes ten on-device tests with the exact `run.c9ofTY` APKs;
-all five visual screenshots were inspected, including the live remote-shell
-keyboard/paste/resize evidence. The endpoint has 49 tests with no blocking, high, or
-medium issues in independent re-review, and the client session has 52 tests. Earlier
-`run.cBgXm6`, `ssh-run.qiPYRp`, `run.viz7K3`, `ssh-run.OGqvfm`, `run.vnO35A`,
-`ssh-run.2SU3I3`, and `emu-run.FWhIO7-all` evidence is retained as history for the
-transport, controller, endpoint, and pre-termlib slices. Rotation/resize UI beyond
-the proven resize chain, and the remaining network/process/daemon failure cases
-remain unimplemented or unproven.
+Implementation status: 290 hermetic tests pass in den-d evidence `run.JkeHIG`,
+including ordered terminal-event delivery after mid-stream cancellation. Real SSH
+evidence `ssh-run.Ak3MwC` passes 18 key-based tests and `password-run.hxDnWI` passes
+3 password/host-key tests against the exact same source. A visible Compose
+Connect/list/takeover/tab/terminal/detach/reconnect workflow exists with real termlib
+VT rendering per leg. Den-e evidence `emu-auth-run.BqA1i6` and
+`emu-regression-run.SrtwNT` pass 16 on-device tests with the exact `run.JkeHIG` APKs;
+all seven unique final visual screenshots were inspected, including the live
+remote-shell keyboard/paste/resize evidence. The endpoint has 49 tests with no
+blocking, high, or medium issues in independent re-review, and the client session has
+52 tests. Earlier `run.cBgXm6`, `ssh-run.qiPYRp`, `run.viz7K3`, `ssh-run.OGqvfm`,
+`run.vnO35A`, `ssh-run.2SU3I3`, and `emu-run.FWhIO7-all` evidence is retained as
+history for the transport, controller, endpoint, and pre-termlib slices.
+Rotation/resize UI beyond the proven resize chain, and the remaining
+network/process/daemon failure cases remain unimplemented or unproven.
 
 ### Two-VM integration tests
 
 Final acceptance uses one VM for the Android emulator and APK and another for the den
-integration peer. `ssh-run.u24BJm` uses the host JVM on den-d and proves the transport,
-endpoint, session, and controller against the exact final source. `emu-run.WzgWRnmr`
-uses the API 37 x86_64 AVD on den-e against den-c and proves the Android-runtime
-listing, takeover, tab switch, detach, reconnect, visible-error, host-close, live
-remote-shell keyboard/paste/resize, and termlib JNI/VT/keys/paste/resize/scrollback
-cases. It does not yet prove rotation, network drop, process death, or dend restart.
+integration peer. `ssh-run.Ak3MwC` and `password-run.hxDnWI` use the host JVM on den-d
+and prove the transport, endpoint, session, controller, and both auth methods against
+the exact final source. `emu-auth-run.BqA1i6` and `emu-regression-run.SrtwNT` use the
+API 37 x86_64 AVD on den-e and prove the Android-runtime auth/host-key, listing,
+takeover, tab switch, detach, reconnect, visible-error, host-close, live remote-shell
+keyboard/paste/resize, and termlib cases. They do not yet prove rotation, network drop,
+process death, or dend restart.
 
 - Fresh list shows a real root when present and the tabs, with no synthesized attach
   candidate. Root-only and tab-only workspaces attach only real legs.
@@ -407,8 +418,8 @@ cases. It does not yet prove rotation, network drop, process death, or dend rest
   for tests and lint, 768m Gradle for the assemble-only invocations after the Kotlin
   daemons stop) because den-d is fixed at 2 GiB; the GitHub workflow is configured
   for the same tasks and both artifacts.
-- The emulator installed the exact host-built APKs with `adb` and passed all ten
-  instrumentation tests in `emu-run.WzgWRnmr`.
+- The emulator installed the exact host-built APKs with `adb` and passed all 16
+  instrumentation tests in `emu-auth-run.BqA1i6` and `emu-regression-run.SrtwNT`.
 - Screenshots are required only for visual tab strip, takeover, error, and detach
   states. Headless protocol and command tests do not need screenshots.
 - Save commands, logs, APK hash, and test results as evidence. Do not claim a
@@ -419,9 +430,9 @@ cases. It does not yet prove rotation, network drop, process death, or dend rest
 - Headless den-d has verified SSH trust, static LAN addressing, idempotent SDK/Gradle
   provisioning, and repeatable host builds. Den-e (4 vCPUs, 8 GiB RAM, 40 GiB disk) is
   booted on the right niri output with nested KVM, the exact API 37 x86_64 system
-  image, and a working Android-to-den-c route. Its AVD passed all ten instrumentation
-  tests in `emu-run.WzgWRnmr`; rotation, network-drop, process-death, and dend-restart
-  acceptance remain pending.
+  image, and a working Android-to-den-c route. Its AVD passed all 16 instrumentation
+  tests in `emu-auth-run.BqA1i6` and `emu-regression-run.SrtwNT`; rotation,
+  network-drop, process-death, and dend-restart acceptance remain pending.
 - Android cbssh runtime behavior and termlib rendering are proven on the emulator:
   JNI load, VT rendering, special keys, bracketed paste, resize ordering (also end to
   end against a remote PTY), and the 1000-line scrollback cap. Host-JVM remote TCP

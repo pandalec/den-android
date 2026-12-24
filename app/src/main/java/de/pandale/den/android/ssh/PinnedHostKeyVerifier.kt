@@ -10,3 +10,7 @@ class PinnedHostKeyVerifier(
         return expected.type == key.type && expected.encoded.contentEquals(key.encoded)
     }
 }
+
+object RejectAllHostKeyVerifier : HostKeyVerifier {
+    override suspend fun verify(key: PublicKey): Boolean = false
+}

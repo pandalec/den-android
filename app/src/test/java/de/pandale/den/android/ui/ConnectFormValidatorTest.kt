@@ -13,6 +13,8 @@ class ConnectFormValidatorTest {
         privateKey: String = "key-data",
         hostKey: String = "ssh-ed25519 AQID",
         passphrase: String = "",
+        authMethod: ConnectAuthMethod = ConnectAuthMethod.PRIVATE_KEY,
+        password: String = "",
     ): ConnectFormInput = ConnectFormInput(
         host = host,
         port = port,
@@ -20,6 +22,8 @@ class ConnectFormValidatorTest {
         privateKey = privateKey,
         hostKey = hostKey,
         passphrase = passphrase,
+        authMethod = authMethod,
+        password = password,
     )
 
     private fun errorsOf(result: ConnectFormResult): Map<ConnectField, ConnectFieldError> {
@@ -40,8 +44,39 @@ class ConnectFormValidatorTest {
         assertEquals(22, config.port)
         assertEquals("den", config.username)
         assertEquals("key-data", config.privateKeyData)
-        assertEquals("ssh-ed25519", config.hostKey.type)
+        assertEquals("ssh-ed25519", config.hostKey?.type)
         assertNull(config.passphrase)
+        assertNull(config.password)
+    }
+
+    @Test
+    fun passwordInputReturnsConfigWithoutPrivateKeyMaterial() {
+        val config = configOf(
+            ConnectFormValidator.validate(
+                validInput(
+                    privateKey = "",
+                    hostKey = "",
+                    passphrase = "ignored",
+                    authMethod = ConnectAuthMethod.PASSWORD,
+                    password = " secret ",
+                ),
+            ),
+        )
+
+        assertEquals("", config.privateKeyData)
+        assertEquals(" secret ", config.password)
+        assertNull(config.passphrase)
+        assertNull(config.hostKey)
+    }
+
+    @Test
+    fun privateKeyInputIgnoresPassword() {
+        val config = configOf(
+            ConnectFormValidator.validate(validInput(password = "ignored")),
+        )
+
+        assertEquals("key-data", config.privateKeyData)
+        assertNull(config.password)
     }
 
     @Test
@@ -93,6 +128,36 @@ class ConnectFormValidatorTest {
             val errors = errorsOf(ConnectFormValidator.validate(validInput(privateKey = key)))
             assertEquals("key '$key'", ConnectFieldError.REQUIRED, errors[ConnectField.PRIVATE_KEY])
         }
+    }
+
+    @Test
+    fun emptyPasswordIsRequired() {
+        val errors = errorsOf(
+            ConnectFormValidator.validate(
+                validInput(
+                    privateKey = "",
+                    authMethod = ConnectAuthMethod.PASSWORD,
+                    password = "",
+                ),
+            ),
+        )
+
+        assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.PASSWORD])
+    }
+
+    @Test
+    fun whitespaceOnlyPasswordIsPreserved() {
+        val config = configOf(
+            ConnectFormValidator.validate(
+                validInput(
+                    privateKey = "",
+                    authMethod = ConnectAuthMethod.PASSWORD,
+                    password = "   ",
+                ),
+            ),
+        )
+
+        assertEquals("   ", config.password)
     }
 
     @Test
@@ -169,6 +234,6 @@ class ConnectFormValidatorTest {
 
         assertEquals("10.0.0.1", config.host)
         assertEquals("den", config.username)
-        assertEquals("ssh-ed25519", config.hostKey.type)
+        assertEquals("ssh-ed25519", config.hostKey?.type)
     }
 }

@@ -280,7 +280,7 @@ class DenEmulatorAcceptanceTest {
         while (true) {
             val state = viewModel.state.value
             if (predicate(state)) {
-                composeRule.waitForIdle()
+                Thread.sleep(50)
                 val settled = viewModel.state.value
                 if (predicate(settled)) {
                     return settled
