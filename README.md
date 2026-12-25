@@ -4,16 +4,19 @@ Native Android client for existing den workspaces over LAN. The host keeps owner
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
-Current status, 2026-12-24: version 0.2.1 keeps the existing-workspace and real-tab
-scope. Sensitive SSH fields use native secure input without IME suggestions or
-personalized learning. Material 3 tabs route real keyboard input to the selected
-termlib emulator, including after tab switches and reconnects. The terminal stays
-usable above the IME and supports page gestures. Light, Dark, and System themes
-persist, a native tab overview selects tabs, and an Android Keystore encrypted
-record restores the selected workspace and tab after app restart. Known hosts, the
-extra-keys row, workspace refresh, and menu navigation remain part of the installed-
-APK acceptance suite. Physical phone acceptance, separate windows, creation, public
-visibility, and branch protection remain later approvals.
+Current status: version 0.2.2 keeps the existing-workspace and real-tab scope.
+Sensitive SSH fields use native secure input without IME suggestions or personalized
+learning. Material 3 tabs route real keyboard input to the selected termlib emulator,
+including after tab switches and reconnects. The terminal supports full-width
+scrolling, local scrollback, page gestures, and stays usable above the IME. Stale
+routes reconnect automatically after app switching and lock/unlock. A separate
+Settings page persists Light, Dark, and System app themes, Default and Catppuccin
+terminal themes, and terminal font size. A native tab overview selects tabs, and an
+Android Keystore encrypted record restores the selected workspace and tab after app
+restart. Known hosts, the extra-keys row, workspace refresh, and menu navigation
+remain part of the installed-APK acceptance suite. Physical phone acceptance,
+separate windows, creation, public visibility, and branch protection remain later
+approvals.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
@@ -67,7 +70,7 @@ tests, and host/GitHub APK builds.
 ### Installed-APK VM integration
 
 `scripts/den_android_integration.py` installs the debug app and androidTest APKs,
-loads both test configurations, runs all 34 installed-APK checks (33 instrumentation
+loads both test configurations, runs all 41 installed-APK checks (40 instrumentation
 tests plus real Gboard input), pulls screenshots, and scans the evidence for private
 keys and password properties. The app must be debuggable so the runner can use
 `run-as`. The runner removes existing app and test packages first, so fresh installs
@@ -122,10 +125,10 @@ transport first. Candidate den-c evidence `attach-ready-review4-workspace.log` r
 828 passed, 0 failed, and 3 ignored across 21 suites, followed by a successful build.
 All of this is host-JVM evidence, not Android runtime proof.
 
-## 0.2.1 verification gate
+## 0.2.2 verification gate
 
-The 0.2.1 release gate is 325 hermetic tests, 18 key-based real SSH tests, 3 isolated
-password tests, and the 34 installed-APK checks above. Every gate must pass against
+The 0.2.2 release gate is 369 hermetic tests, 18 key-based real SSH tests, 3 isolated
+password tests, and the 41 installed-APK checks above. Every gate must pass against
 the exact release source before the version is tagged and published.
 
 ## Historical checkpoints
