@@ -317,15 +317,30 @@ private fun SettingsPage(state: DenUiState, viewModel: DenViewModel, modifier: M
             selected = state.theme,
             enabled = !state.busy,
             onSelect = viewModel::onThemeChange,
+            optionTestTag = { "app-theme-${it.name.lowercase()}" },
             label = { stringResource(it.labelRes()) },
         )
         SettingsChoiceRow(
             title = stringResource(R.string.terminal_theme_title),
-            options = TerminalTheme.entries,
+            options = TerminalTheme.settingEntries,
             selected = state.terminalTheme,
-            enabled = !state.busy,
+            enabled = !state.busy && state.terminalThemeMode == TerminalThemeMode.CUSTOM,
             onSelect = viewModel::onTerminalThemeChange,
+            optionTestTag = { "terminal-theme-${it.name.lowercase()}" },
             label = { stringResource(it.labelRes()) },
+        )
+        SettingsChoiceRow(
+            title = stringResource(R.string.terminal_theme_mode_title),
+            options = TerminalThemeMode.entries,
+            selected = state.terminalThemeMode,
+            enabled = !state.busy,
+            onSelect = viewModel::onTerminalThemeModeChange,
+            optionTestTag = { "terminal-theme-mode-${it.name.lowercase()}" },
+            label = { stringResource(it.labelRes()) },
+        )
+        Text(
+            text = stringResource(R.string.terminal_theme_mode_help),
+            style = MaterialTheme.typography.bodySmall,
         )
         SettingsChoiceRow(
             title = stringResource(R.string.font_size_title),
@@ -435,6 +450,7 @@ private fun <T> SettingsChoiceRow(
     selected: T,
     enabled: Boolean,
     onSelect: (T) -> Unit,
+    optionTestTag: ((T) -> String)? = null,
     label: @Composable (T) -> String,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -446,6 +462,7 @@ private fun <T> SettingsChoiceRow(
                     onClick = { onSelect(option) },
                     enabled = enabled,
                     shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    modifier = optionTestTag?.invoke(option)?.let { Modifier.testTag(it) } ?: Modifier,
                     label = { Text(text = label(option), maxLines = 1) },
                 )
             }
@@ -579,7 +596,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(state.terminalTheme.backgroundColor),
+                .background(state.resolvedTerminalTheme.backgroundColor),
         ) {
             val terminal = viewModel.terminalFor(state.selectedTab)
             if (terminal != null) {
@@ -596,8 +613,8 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                             ),
                         typeface = state.terminalFont.typeface(context),
                         initialFontSize = state.fontSizeSp.sp,
-                        backgroundColor = state.terminalTheme.backgroundColor,
-                        foregroundColor = state.terminalTheme.foregroundColor,
+                        backgroundColor = state.resolvedTerminalTheme.backgroundColor,
+                        foregroundColor = state.resolvedTerminalTheme.foregroundColor,
                         keyboardEnabled = true,
                         showSoftKeyboard = true,
                         modifierManager = viewModel.modifiers,
@@ -634,7 +651,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         fontFamily = state.terminalFont.composeFontFamily(),
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = state.fontSizeSp.sp,
-                        color = state.terminalTheme.foregroundColor,
+                        color = state.resolvedTerminalTheme.foregroundColor,
                     )
                 }
             }

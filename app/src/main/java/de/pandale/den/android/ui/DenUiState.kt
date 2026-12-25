@@ -33,6 +33,8 @@ data class DenUiState(
     val knownHosts: List<KnownHost> = emptyList(),
     val theme: DenTheme = DenTheme.SYSTEM,
     val terminalTheme: TerminalTheme = TerminalTheme.DEFAULT,
+    val terminalThemeMode: TerminalThemeMode = TerminalThemeMode.CUSTOM,
+    val systemInDarkTheme: Boolean = true,
     val fontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
     val terminalFont: TerminalFont = TerminalFont.SYSTEM,
     val extraKeys: ExtraKeysConfig = ExtraKeysConfig(),
@@ -50,4 +52,7 @@ data class DenUiState(
     val closeRequestedWorkspace: String? = null,
     val outputText: String = "",
     val mouseWheel: Boolean = false,
-)
+) {
+    val resolvedTerminalTheme: TerminalTheme
+        get() = terminalTheme.resolve(terminalThemeMode, systemInDarkTheme)
+}

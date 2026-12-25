@@ -8,6 +8,10 @@
     <string name="terminal_theme_title">Terminal theme</string>
     <string name="terminal_theme_default">Default</string>
     <string name="terminal_theme_catppuccin">Catppuccin</string>
+    <string name="terminal_theme_catppuccin_latte">Catppuccin Latte</string>
+    <string name="terminal_theme_mode_title">Terminal color mode</string>
+    <string name="terminal_theme_mode_custom">Custom</string>
+    <string name="terminal_theme_mode_help">Custom uses the selected terminal theme. Light and Dark use Catppuccin Latte and Mocha; System follows Android.</string>
     <string name="font_size_title">Terminal font size</string>
     <string name="font_size_value">%1$d sp</string>
     <string name="terminal_font_title">Terminal font</string>

@@ -74,6 +74,41 @@ class DenViewModelThemeTest {
     }
 
     @Test
+    fun terminalThemeModePersistsAndResolvesSystemColors() {
+        val themeStore = InMemoryThemeStore()
+        val firstStore = ViewModelStore()
+        val first = viewModel(firstStore, themeStore)
+        assertEquals(TerminalThemeMode.CUSTOM, first.state.value.terminalThemeMode)
+        assertEquals(TerminalTheme.DEFAULT, first.state.value.resolvedTerminalTheme)
+
+        first.onTerminalThemeModeChange(TerminalThemeMode.SYSTEM)
+        first.onSystemDarkThemeChange(false)
+
+        assertEquals(TerminalThemeMode.SYSTEM, first.state.value.terminalThemeMode)
+        assertEquals(TerminalTheme.CATPPUCCIN_LATTE, first.state.value.resolvedTerminalTheme)
+        assertEquals(TerminalThemeMode.SYSTEM, themeStore.loadTerminalThemeMode())
+        firstStore.clear()
+
+        val secondStore = ViewModelStore()
+        val second = viewModel(secondStore, themeStore)
+        try {
+            assertEquals(TerminalThemeMode.SYSTEM, second.state.value.terminalThemeMode)
+            second.onSystemDarkThemeChange(false)
+            assertEquals(TerminalTheme.CATPPUCCIN_LATTE, second.state.value.resolvedTerminalTheme)
+            second.onSystemDarkThemeChange(true)
+            assertEquals(TerminalTheme.CATPPUCCIN, second.state.value.resolvedTerminalTheme)
+            second.onTerminalThemeModeChange(TerminalThemeMode.LIGHT)
+            assertEquals(TerminalTheme.CATPPUCCIN_LATTE, second.state.value.resolvedTerminalTheme)
+            second.onTerminalThemeModeChange(TerminalThemeMode.DARK)
+            assertEquals(TerminalTheme.CATPPUCCIN, second.state.value.resolvedTerminalTheme)
+            second.onTerminalThemeModeChange(TerminalThemeMode.CUSTOM)
+            assertEquals(TerminalTheme.DEFAULT, second.state.value.resolvedTerminalTheme)
+        } finally {
+            secondStore.clear()
+        }
+    }
+
+    @Test
     fun extraKeysPersistInFreshViewModel() {
         val themeStore = InMemoryThemeStore()
         val firstStore = ViewModelStore()

@@ -14,8 +14,11 @@ including after tab switches and reconnects. The terminal supports full-width
 scrolling, local scrollback, page gestures, and stays usable above the IME. Stale
 routes reconnect automatically after app switching and lock/unlock. A separate
 Settings page persists Light, Dark, and System app themes, Default and Catppuccin
-terminal themes, terminal font size, and extra-keys enabled state, visibility, and
-order. A native tab overview selects tabs, and an Android Keystore encrypted record
+terminal palettes, Custom/Light/Dark/System terminal color modes, System monospace
+or JetBrains Mono NF fonts, terminal font size, and extra-keys enabled state,
+visibility, and order. Custom preserves the selected terminal palette; Light uses
+Catppuccin Latte, Dark uses Catppuccin Mocha, and System follows Android day/night.
+A native tab overview selects tabs, and an Android Keystore encrypted record
 restores the selected workspace and tab after app restart. Known hosts, the
 configurable extra-keys row, workspace refresh, and menu navigation remain part of
 the installed-APK acceptance suite. Physical phone acceptance,
@@ -76,7 +79,7 @@ tests, and host/GitHub APK builds.
 ### Installed-APK VM integration
 
 `scripts/den_android_integration.py` installs the debug app and androidTest APKs,
-loads both test configurations, runs all 41 installed-APK checks (40 instrumentation
+loads both test configurations, runs all 46 installed-APK checks (45 instrumentation
 tests plus real Gboard input), pulls screenshots, and scans the evidence for private
 keys and password properties. The app must be debuggable so the runner can use
 `run-as`. The runner removes existing app and test packages first, so fresh installs

@@ -53,6 +53,7 @@ import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenTheme
 import de.pandale.den.android.ui.TerminalFont
 import de.pandale.den.android.ui.TerminalTheme
+import de.pandale.den.android.ui.TerminalThemeMode
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.EXTRA_KEYS_ROW_TAG
@@ -742,15 +743,15 @@ class DenEmulatorAcceptanceTest {
             )
             composeRule.onNodeWithContentDescription("Settings").performClick()
             awaitState { it.page == DenPage.SETTINGS }
-            composeRule.onNodeWithText("Light").performClick()
+            composeRule.onNodeWithTag("app-theme-light").performClick()
             awaitState { it.theme == DenTheme.LIGHT }
-            composeRule.onNodeWithText("Light").assertIsSelected()
+            composeRule.onNodeWithTag("app-theme-light").assertIsSelected()
             val lightLuminance = rootBackgroundLuminance()
             captureScreenshot("shot-theme-light.png")
 
-            composeRule.onNodeWithText("Dark").performClick()
+            composeRule.onNodeWithTag("app-theme-dark").performClick()
             awaitState { it.theme == DenTheme.DARK }
-            composeRule.onNodeWithText("Dark").assertIsSelected()
+            composeRule.onNodeWithTag("app-theme-dark").assertIsSelected()
             val darkLuminance = rootBackgroundLuminance()
             captureScreenshot("shot-theme-dark.png")
             captureDeviceScreenshot("shot-theme-dark-device.png")
@@ -769,12 +770,12 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.theme == DenTheme.DARK && it.page == DenPage.CONNECT }
             composeRule.onNodeWithContentDescription("Settings").performClick()
             awaitState { it.page == DenPage.SETTINGS }
-            composeRule.onNodeWithText("Dark").assertIsSelected()
+            composeRule.onNodeWithTag("app-theme-dark").assertIsSelected()
             assertTrue(rootBackgroundLuminance() < 0.5)
 
-            composeRule.onNodeWithText("System").performClick()
+            composeRule.onNodeWithTag("app-theme-system").performClick()
             awaitState { it.theme == DenTheme.SYSTEM }
-            composeRule.onNodeWithText("System").assertIsSelected()
+            composeRule.onNodeWithTag("app-theme-system").assertIsSelected()
         } finally {
             viewModel.onThemeChange(DenTheme.SYSTEM)
         }
@@ -790,6 +791,7 @@ class DenEmulatorAcceptanceTest {
         )
         try {
             viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            viewModel.onTerminalThemeModeChange(TerminalThemeMode.CUSTOM)
             viewModel.onFontSizeChange(11)
             val current = runBlocking {
                 val created = newFixtureTransport(config)
@@ -815,7 +817,7 @@ class DenEmulatorAcceptanceTest {
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
             awaitState { it.page == DenPage.SETTINGS }
-            composeRule.onNodeWithText("Catppuccin").performClick()
+            composeRule.onNodeWithTag("terminal-theme-catppuccin").performClick()
             awaitState { it.terminalTheme == TerminalTheme.CATPPUCCIN }
             composeRule.onNodeWithText("14 sp").performClick()
             awaitState { it.fontSizeSp == 14 }
@@ -852,14 +854,158 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             composeRule.onNodeWithContentDescription("Settings").performClick()
             awaitState { it.page == DenPage.SETTINGS }
-            composeRule.onNodeWithText("Catppuccin").assertIsSelected()
+            composeRule.onNodeWithTag("terminal-theme-catppuccin").assertIsSelected()
             composeRule.onNodeWithText("14 sp").assertIsSelected()
         } finally {
             if (viewModel.state.value.page == DenPage.SETTINGS) {
                 viewModel.closeSettings()
             }
             viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            viewModel.onTerminalThemeModeChange(TerminalThemeMode.CUSTOM)
             viewModel.onFontSizeChange(11)
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun terminalThemeModeChangesExistingEmulatorAndFollowsSystem() {
+        val workspace = "android-emulator-theme-mode-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val themeStore = SharedPreferencesThemeStore(context)
+        val preferences = context.getSharedPreferences(
+            SharedPreferencesThemeStore.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        fun assertBackground(red: Int, green: Int, blue: Int) {
+            composeRule.waitForIdle()
+            val background = rootCenterRightPixel()
+            assertEquals(red, (background ushr 16) and 0xff)
+            assertEquals(green, (background ushr 8) and 0xff)
+            assertEquals(blue, background and 0xff)
+        }
+        try {
+            shellCommand("cmd uimode night no")
+            awaitState { !it.systemInDarkTheme }
+            viewModel.onThemeChange(DenTheme.LIGHT)
+            viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            viewModel.onTerminalThemeModeChange(TerminalThemeMode.CUSTOM)
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithTag("terminal-theme-catppuccin").performClick()
+            awaitState { it.terminalTheme == TerminalTheme.CATPPUCCIN }
+            composeRule.onNodeWithTag("terminal-theme-mode-custom").assertIsSelected()
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            assertBackground(30, 30, 46)
+            captureScreenshot("shot-terminal-mode-custom.png")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithTag("terminal-theme-mode-light").performClick()
+            awaitState {
+                it.terminalThemeMode == TerminalThemeMode.LIGHT &&
+                    it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN_LATTE
+            }
+            assertEquals(
+                TerminalThemeMode.LIGHT.name,
+                preferences.getString(SharedPreferencesThemeStore.TERMINAL_THEME_MODE_KEY, null),
+            )
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            assertBackground(250, 250, 251)
+            captureScreenshot("shot-terminal-mode-light.png")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithTag("terminal-theme-mode-dark").performClick()
+            awaitState {
+                it.terminalThemeMode == TerminalThemeMode.DARK &&
+                    it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN
+            }
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            assertBackground(30, 30, 46)
+            captureScreenshot("shot-terminal-mode-dark.png")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithTag("terminal-theme-mode-system").performClick()
+            awaitState { it.terminalThemeMode == TerminalThemeMode.SYSTEM }
+            assertEquals(
+                TerminalThemeMode.SYSTEM.name,
+                preferences.getString(SharedPreferencesThemeStore.TERMINAL_THEME_MODE_KEY, null),
+            )
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState {
+                it.page == DenPage.ATTACHED && !it.busy && !it.systemInDarkTheme &&
+                    it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN_LATTE
+            }
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            assertBackground(250, 250, 251)
+            captureScreenshot("shot-terminal-mode-system-light.png")
+
+            shellCommand("cmd uimode night yes")
+            awaitState(30_000) {
+                it.page == DenPage.ATTACHED && !it.busy && it.systemInDarkTheme &&
+                    it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN
+            }
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            assertBackground(30, 30, 46)
+            captureScreenshot("shot-terminal-mode-system-dark.png")
+
+            shellCommand("cmd uimode night no")
+            awaitState(30_000) {
+                it.page == DenPage.ATTACHED && !it.busy && !it.systemInDarkTheme &&
+                    it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN_LATTE
+            }
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            assertBackground(250, 250, 251)
+
+            viewModel.disconnect()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.onNodeWithContentDescription("Settings").performClick()
+            awaitState {
+                it.page == DenPage.SETTINGS &&
+                    it.terminalThemeMode == TerminalThemeMode.SYSTEM
+            }
+            composeRule.onNodeWithTag("terminal-theme-mode-system")
+                .performScrollTo()
+                .assertIsSelected()
+        } finally {
+            shellCommand("cmd uimode night no")
+            if (viewModel.state.value.page == DenPage.SETTINGS) {
+                viewModel.closeSettings()
+            }
+            viewModel.onTerminalThemeModeChange(TerminalThemeMode.CUSTOM)
+            viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            viewModel.onThemeChange(DenTheme.SYSTEM)
             cleanupAfterTest(fixture, workspace, emptyList())
         }
     }

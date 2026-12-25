@@ -31,6 +31,13 @@ enum class DenTheme {
     SYSTEM,
 }
 
+enum class TerminalThemeMode {
+    CUSTOM,
+    LIGHT,
+    DARK,
+    SYSTEM,
+}
+
 internal const val DEFAULT_FONT_SIZE_SP = 11
 internal val TERMINAL_FONT_SIZE_CHOICES = listOf(9, 11, 14, 18)
 
@@ -65,6 +72,16 @@ enum class TerminalTheme(
             0xFF89B4FA, 0xFFF5C2E7, 0xFF94E2D5, 0xFFCDD6F4,
         ),
     ),
+    CATPPUCCIN_LATTE(
+        Color(0xFF4C4F69),
+        Color(0xFFFAFAFB),
+        longArrayOf(
+            0xFF5C5F77, 0xFFD20F39, 0xFF40A02B, 0xFFDF8E1D,
+            0xFF1E66F5, 0xFFEA76CB, 0xFF179299, 0xFFACB0BE,
+            0xFF6C6F85, 0xFFDE293E, 0xFF49AF3D, 0xFFEEA02D,
+            0xFF456EFF, 0xFFFE85D8, 0xFF2D9FA8, 0xFFBCC0CC,
+        ),
+    ),
     ;
 
     internal fun colorScheme(): TerminalColorScheme = TerminalColorScheme(
@@ -77,6 +94,24 @@ enum class TerminalTheme(
         val scheme = colorScheme()
         emulator.applyColorScheme(scheme.ansiColors, scheme.foreground, scheme.background)
     }
+
+    companion object {
+        val settingEntries = listOf(DEFAULT, CATPPUCCIN)
+    }
+}
+
+fun TerminalTheme.resolve(
+    mode: TerminalThemeMode,
+    systemInDarkTheme: Boolean,
+): TerminalTheme = when (mode) {
+    TerminalThemeMode.CUSTOM -> this
+    TerminalThemeMode.LIGHT -> TerminalTheme.CATPPUCCIN_LATTE
+    TerminalThemeMode.DARK -> TerminalTheme.CATPPUCCIN
+    TerminalThemeMode.SYSTEM -> if (systemInDarkTheme) {
+        TerminalTheme.CATPPUCCIN
+    } else {
+        TerminalTheme.CATPPUCCIN_LATTE
+    }
 }
 
 interface ThemeStore {
@@ -84,6 +119,8 @@ interface ThemeStore {
     fun save(theme: DenTheme)
     fun loadTerminalTheme(): TerminalTheme
     fun saveTerminalTheme(theme: TerminalTheme)
+    fun loadTerminalThemeMode(): TerminalThemeMode
+    fun saveTerminalThemeMode(mode: TerminalThemeMode)
     fun loadFontSizeSp(): Int
     fun saveFontSizeSp(size: Int)
     fun loadTerminalFont(): TerminalFont
@@ -95,6 +132,7 @@ interface ThemeStore {
 class InMemoryThemeStore : ThemeStore {
     private var theme = DenTheme.SYSTEM
     private var terminalTheme = TerminalTheme.DEFAULT
+    private var terminalThemeMode = TerminalThemeMode.CUSTOM
     private var fontSizeSp = DEFAULT_FONT_SIZE_SP
     private var terminalFont = TerminalFont.SYSTEM
     private var extraKeys = ExtraKeysConfig()
@@ -113,6 +151,14 @@ class InMemoryThemeStore : ThemeStore {
     @Synchronized
     override fun saveTerminalTheme(theme: TerminalTheme) {
         terminalTheme = theme
+    }
+
+    @Synchronized
+    override fun loadTerminalThemeMode(): TerminalThemeMode = terminalThemeMode
+
+    @Synchronized
+    override fun saveTerminalThemeMode(mode: TerminalThemeMode) {
+        terminalThemeMode = mode
     }
 
     @Synchronized
@@ -161,6 +207,15 @@ class SharedPreferencesThemeStore(context: Context) : ThemeStore {
         preferences.edit().putString(TERMINAL_THEME_KEY, theme.name).apply()
     }
 
+    override fun loadTerminalThemeMode(): TerminalThemeMode {
+        val stored = preferences.getString(TERMINAL_THEME_MODE_KEY, null)
+        return TerminalThemeMode.entries.firstOrNull { it.name == stored } ?: TerminalThemeMode.CUSTOM
+    }
+
+    override fun saveTerminalThemeMode(mode: TerminalThemeMode) {
+        preferences.edit().putString(TERMINAL_THEME_MODE_KEY, mode.name).apply()
+    }
+
     override fun loadFontSizeSp(): Int {
         val stored = preferences.getInt(FONT_SIZE_KEY, DEFAULT_FONT_SIZE_SP)
         return stored.takeIf { it in 8..24 } ?: DEFAULT_FONT_SIZE_SP
@@ -198,6 +253,7 @@ class SharedPreferencesThemeStore(context: Context) : ThemeStore {
         const val PREFERENCES_NAME = "den-theme"
         const val THEME_KEY = "theme"
         const val TERMINAL_THEME_KEY = "terminal-theme"
+        const val TERMINAL_THEME_MODE_KEY = "terminal-theme-mode"
         const val FONT_SIZE_KEY = "font-size-sp"
         const val TERMINAL_FONT_KEY = "terminal-font"
         const val EXTRA_KEYS_ENABLED_KEY = "extra-keys-enabled"
@@ -209,13 +265,17 @@ class SharedPreferencesThemeStore(context: Context) : ThemeStore {
 @Composable
 fun DenAppTheme(viewModel: DenViewModel, content: @Composable () -> Unit) {
     val state by viewModel.state.collectAsState()
+    val systemInDarkTheme = isSystemInDarkTheme()
     val dark = when (state.theme) {
         DenTheme.LIGHT -> false
         DenTheme.DARK -> true
-        DenTheme.SYSTEM -> isSystemInDarkTheme()
+        DenTheme.SYSTEM -> systemInDarkTheme
     }
     val context = LocalContext.current
     val activity = context as? ComponentActivity
+    LaunchedEffect(viewModel, systemInDarkTheme) {
+        viewModel.onSystemDarkThemeChange(systemInDarkTheme)
+    }
     LaunchedEffect(activity, dark) {
         val style = if (dark) {
             SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -252,4 +312,12 @@ fun DenTheme.labelRes(): Int = when (this) {
 fun TerminalTheme.labelRes(): Int = when (this) {
     TerminalTheme.DEFAULT -> R.string.terminal_theme_default
     TerminalTheme.CATPPUCCIN -> R.string.terminal_theme_catppuccin
+    TerminalTheme.CATPPUCCIN_LATTE -> R.string.terminal_theme_catppuccin_latte
+}
+
+fun TerminalThemeMode.labelRes(): Int = when (this) {
+    TerminalThemeMode.CUSTOM -> R.string.terminal_theme_mode_custom
+    TerminalThemeMode.LIGHT -> R.string.theme_light
+    TerminalThemeMode.DARK -> R.string.theme_dark
+    TerminalThemeMode.SYSTEM -> R.string.theme_system
 }

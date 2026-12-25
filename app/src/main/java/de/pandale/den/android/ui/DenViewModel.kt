@@ -128,7 +128,7 @@ class DenViewModel internal constructor(
         terminalFactory,
         ::onTerminalKeyboardInput,
         ::onTerminalResize,
-        { mutableState.value.terminalTheme },
+        { mutableState.value.resolvedTerminalTheme },
     )
     private val mutableState = MutableStateFlow(DenUiState())
 
@@ -142,6 +142,7 @@ class DenViewModel internal constructor(
                 knownHosts = knownHostStore.loadAll(),
                 theme = themeStore.load(),
                 terminalTheme = themeStore.loadTerminalTheme(),
+                terminalThemeMode = themeStore.loadTerminalThemeMode(),
                 fontSizeSp = themeStore.loadFontSizeSp(),
                 terminalFont = themeStore.loadTerminalFont(),
                 extraKeys = themeStore.loadExtraKeys(),
@@ -362,13 +363,41 @@ class DenViewModel internal constructor(
         }
         try {
             themeStore.saveTerminalTheme(theme)
-            terminals.applyTheme(theme)
+            val resolved = mutableState.value.copy(terminalTheme = theme).resolvedTerminalTheme
+            terminals.applyTheme(resolved)
             mutableState.update { it.copy(terminalTheme = theme, settingsError = null) }
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(settingsError = "Could not save terminal theme: ${error.describe()}")
             }
         }
+    }
+
+    fun onTerminalThemeModeChange(mode: TerminalThemeMode) {
+        if (cleared) {
+            return
+        }
+        try {
+            themeStore.saveTerminalThemeMode(mode)
+            val resolved = mutableState.value.copy(terminalThemeMode = mode).resolvedTerminalTheme
+            terminals.applyTheme(resolved)
+            mutableState.update { it.copy(terminalThemeMode = mode, settingsError = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(settingsError = "Could not save terminal theme mode: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onSystemDarkThemeChange(systemInDarkTheme: Boolean) {
+        if (cleared || mutableState.value.systemInDarkTheme == systemInDarkTheme) {
+            return
+        }
+        val resolved = mutableState.value.copy(
+            systemInDarkTheme = systemInDarkTheme,
+        ).resolvedTerminalTheme
+        terminals.applyTheme(resolved)
+        mutableState.update { it.copy(systemInDarkTheme = systemInDarkTheme) }
     }
 
     fun onFontSizeChange(size: Int) {

@@ -732,6 +732,7 @@ class DenViewModelNavigationTest {
             target.openSettings()
             assertEquals(DenPage.SETTINGS, target.state.value.page)
             target.onTerminalThemeChange(TerminalTheme.CATPPUCCIN)
+            target.onTerminalThemeModeChange(TerminalThemeMode.LIGHT)
             target.onFontSizeChange(14)
             target.closeSettings()
 
@@ -740,6 +741,8 @@ class DenViewModelNavigationTest {
             assertEquals(attached.selectedTab, restored.selectedTab)
             assertEquals(attached.tabs, restored.tabs)
             assertEquals(TerminalTheme.CATPPUCCIN, restored.terminalTheme)
+            assertEquals(TerminalThemeMode.LIGHT, restored.terminalThemeMode)
+            assertEquals(TerminalTheme.CATPPUCCIN_LATTE, restored.resolvedTerminalTheme)
             assertEquals(14, restored.fontSizeSp)
             assertEquals(leg, transport.legs.single())
             assertEquals(bridge, transport.bridges.single())
