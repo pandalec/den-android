@@ -13,6 +13,7 @@ RUNNER = "de.pandale.den.android.test/androidx.test.runner.AndroidJUnitRunner"
 WORKFLOW = "de.pandale.den.android.DenEmulatorAcceptanceTest"
 SUITES = [
     ("workflow-listing", f"{WORKFLOW}#listingTakeoverTabSwitchAndExplicitDetach", 1),
+    ("workflow-two-tabs", f"{WORKFLOW}#twoTabsFitWindowWithoutScrolling", 1),
     ("workflow-menu", f"{WORKFLOW}#overflowMenuListsAndRunsWorkspaceActions", 1),
     ("workflow-reconnect", f"{WORKFLOW}#reconnectPreservesIdentitiesAndTabs", 1),
     ("workflow-auto-reconnect", f"{WORKFLOW}#autoReconnectRestoresSelectedTabAfterActivityReload", 1),

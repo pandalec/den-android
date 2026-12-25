@@ -41,6 +41,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.SegmentedButton
@@ -461,6 +462,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
     if (state.tabs.isEmpty()) return
@@ -469,34 +471,71 @@ private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PrimaryScrollableTabRow(
-            selectedTabIndex = selectedIndex,
-            modifier = Modifier.weight(1f),
-            edgePadding = 0.dp,
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            state.tabs.forEach { tab ->
-                Tab(
-                    selected = tab.session == state.selectedTab,
-                    onClick = { viewModel.selectTab(tab.session) },
-                    enabled = !state.busy,
-                    selectedContentColor = MaterialTheme.colorScheme.primary,
-                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    text = {
-                        Text(
-                            text = tab.title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    modifier = Modifier.widthIn(min = 90.dp, max = 240.dp),
-                )
+        if (state.tabs.size <= 2) {
+            PrimaryTabRow(
+                selectedTabIndex = selectedIndex,
+                modifier = Modifier.weight(1f),
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                state.tabs.forEach { tab ->
+                    AttachedTab(
+                        tab = tab,
+                        selected = tab.session == state.selectedTab,
+                        enabled = !state.busy,
+                        onClick = { viewModel.selectTab(tab.session) },
+                        modifier = Modifier,
+                    )
+                }
+            }
+        } else {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedIndex,
+                modifier = Modifier.weight(1f),
+                edgePadding = 0.dp,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                state.tabs.forEach { tab ->
+                    AttachedTab(
+                        tab = tab,
+                        selected = tab.session == state.selectedTab,
+                        enabled = !state.busy,
+                        onClick = { viewModel.selectTab(tab.session) },
+                        modifier = Modifier.widthIn(min = 90.dp, max = 240.dp),
+                    )
+                }
             }
         }
         TabOverviewButton(state, viewModel)
         AttachedMenu(state, viewModel)
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachedTab(
+    tab: TabRowState,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    Tab(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        selectedContentColor = MaterialTheme.colorScheme.primary,
+        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        text = {
+            Text(
+                text = tab.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        modifier = modifier,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

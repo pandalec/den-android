@@ -50,6 +50,7 @@ import de.pandale.den.android.ui.StickyState
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
 import java.util.Properties
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -138,6 +139,48 @@ class DenEmulatorAcceptanceTest {
             val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
             assertEquals(before.legs, after.legs)
             assertEquals(namesBefore, runBlocking { readZmxNames(current) })
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun twoTabsFitWindowWithoutScrolling() {
+        val workspace = "android-emulator-two-tabs-${System.currentTimeMillis()}"
+        val tabs = listOf("alpha")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createWorkspace(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(2, attached.tabs.size)
+
+            val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+            val rootWidth = rootBounds.right.value - rootBounds.left.value
+            val widths = attached.tabs.map { tab ->
+                val node = composeRule.onNodeWithText(tab.title)
+                node.assertIsDisplayed()
+                val bounds = node.getUnclippedBoundsInRoot()
+                assertTrue(bounds.left.value >= rootBounds.left.value - 1f)
+                assertTrue(bounds.right.value <= rootBounds.right.value + 1f)
+                bounds.right.value - bounds.left.value
+            }
+            assertTrue("tab widths=$widths", abs(widths[0] - widths[1]) <= 1f)
+            assertTrue(
+                "tab widths=$widths root=$rootWidth",
+                widths[0] + widths[1] <= rootWidth + 1f,
+            )
+            captureScreenshot("shot-two-tabs.png")
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
         }
@@ -1154,7 +1197,15 @@ class DenEmulatorAcceptanceTest {
             Thread.sleep(50)
             composeRule.waitForIdle()
         }
-        composeRule.onNodeWithText(title).performScrollTo().performClick()
+        val tab = composeRule.onNodeWithText(title)
+        try {
+            tab.performScrollTo()
+        } catch (error: AssertionError) {
+            if (!error.message.orEmpty().contains("no parent layout with a Scroll SemanticsAction")) {
+                throw error
+            }
+        }
+        tab.performClick()
         composeRule.waitForIdle()
     }
 
