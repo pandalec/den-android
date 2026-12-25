@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.openintents.ssh.authentication.ISshAuthenticationService
+import org.openintents.ssh.authentication.SshAuthenticationApiError
 
 private const val SERVICE_INTENT = "org.openintents.ssh.authentication.ISshAuthenticationService"
 private const val EXTRA_API_VERSION = "api_version"
@@ -102,7 +103,7 @@ class KeyguardAgent(private val context: Context) {
         result
     }
 
-    private fun checkResult(result: Intent) {
+    internal fun checkResult(result: Intent) {
         when (result.getIntExtra(EXTRA_RESULT_CODE, RESULT_CODE_ERROR)) {
             RESULT_CODE_SUCCESS -> return
             RESULT_CODE_USER_INTERACTION_REQUIRED -> {
@@ -115,15 +116,26 @@ class KeyguardAgent(private val context: Context) {
                 throw KeyguardUserInteractionRequired(pendingIntent)
             }
             else -> {
-                val error = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    result.getParcelableExtra(EXTRA_ERROR, android.os.Parcelable::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    result.getParcelableExtra(EXTRA_ERROR)
-                }
-                val message = error?.toString() ?: "Unknown error"
-                throw KeyguardException("Keyguard error: $message")
+                throw KeyguardException("Keyguard error: ${readErrorMessage(result)}")
             }
+        }
+    }
+
+    internal fun readErrorMessage(result: Intent): String {
+        val code = result.getIntExtra(EXTRA_RESULT_CODE, RESULT_CODE_ERROR)
+        val error = try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                result.getParcelableExtra(EXTRA_ERROR, SshAuthenticationApiError::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.getParcelableExtra(EXTRA_ERROR) as? SshAuthenticationApiError
+            }
+        } catch (_: RuntimeException) {
+            null
+        }
+        return when (error) {
+            null -> "error result $code without a readable reason"
+            else -> "${error.message ?: "no message"} (code ${error.error})"
         }
     }
 

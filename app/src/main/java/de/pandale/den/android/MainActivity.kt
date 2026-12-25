@@ -1,6 +1,7 @@
 package de.pandale.den.android
 
 import android.app.Activity
+import android.content.Intent
 import android.content.IntentSender
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -45,8 +46,18 @@ class MainActivity : ComponentActivity() {
     ) { result: ActivityResult ->
         if (result.resultCode == Activity.RESULT_OK) {
             val data = result.data
-            val keyId = data?.getStringExtra("key_id")
-            val description = data?.getStringExtra("key_description") ?: ""
+            val keyId = try {
+                data?.setExtrasClassLoader(classLoader)
+                data?.getStringExtra("key_id")
+            } catch (error: RuntimeException) {
+                viewModel.onKeyguardResultUnreadable(error.message ?: "unknown error")
+                null
+            }
+            val description = try {
+                data?.getStringExtra("key_description") ?: ""
+            } catch (error: RuntimeException) {
+                ""
+            }
             if (keyId != null) {
                 viewModel.onKeyguardKeySelected(keyId, description)
             }
@@ -78,6 +89,15 @@ class MainActivity : ComponentActivity() {
                     )
                 } catch (error: IntentSender.SendIntentException) {
                     // PendingIntent is no longer valid
+                }
+            }
+        }
+        lifecycleScope.launch {
+            viewModel.linkEvents.collect { url ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                } catch (error: android.content.ActivityNotFoundException) {
+                    viewModel.onLinkOpenFailed(url)
                 }
             }
         }

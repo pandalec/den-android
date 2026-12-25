@@ -29,6 +29,10 @@ android {
         compose = true
         aidl = true
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 kotlin {
@@ -54,8 +58,10 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.androidx.compose.material.icons.extended)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
@@ -71,6 +77,11 @@ dependencies {
 afterEvaluate {
     val debugUnitTest = tasks.named<Test>("testDebugUnitTest") {
         exclude("**/*IntegrationTest.class")
+        systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2",
+        )
+        systemProperty("robolectric.dependency.repo.id", "mavenCentralMirror")
     }
 
     tasks.register<Test>("sshIntegrationTest") {

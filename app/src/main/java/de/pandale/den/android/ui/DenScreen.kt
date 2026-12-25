@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -707,6 +708,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         onPasteRequest = {
                             viewModel.pasteTerminalClipboard(state.selectedTab)
                         },
+                        onHyperlinkClick = { url -> viewModel.onLinkTapped(url) },
                     )
                 }
             } else {
@@ -782,7 +784,22 @@ private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
         }
         TabOverviewButton(state, viewModel)
         ToolPickerButton(state, viewModel)
+        PasteButton(state, viewModel)
         AttachedMenu(state, viewModel)
+    }
+}
+
+@Composable
+private fun PasteButton(state: DenUiState, viewModel: DenViewModel) {
+    IconButton(
+        onClick = { viewModel.pasteTerminalClipboard(state.selectedTab) },
+        enabled = !state.busy && state.selectedTab != null,
+        modifier = Modifier.testTag("paste-button"),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.ContentPaste,
+            contentDescription = stringResource(R.string.paste_clipboard),
+        )
     }
 }
 

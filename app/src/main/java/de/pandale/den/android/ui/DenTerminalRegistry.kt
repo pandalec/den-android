@@ -48,6 +48,7 @@ class TermlibTerminalFactory : DenTerminalFactory {
             onKeyboardInput = onKeyboardInput,
             onResize = onResize,
             onClipboardCopy = onClipboardCopy,
+            autoDetectUrls = true,
         )
         return TermlibTerminal(emulator)
     }
