@@ -525,9 +525,9 @@ class DenEmulatorAcceptanceTest {
             focusTerminal()
             awaitImeVisible()
             awaitExtraKey("ESC")
-            assertExtraKeysAboveIme()
+            assertExtraKeysMeetIme()
             val reducedSize = awaitRemoteSize(emulator) { rows, _ -> rows < initialSize.first }
-            captureScreenshot("shot-keyboard-insets.png")
+            captureDeviceScreenshot("shot-keyboard-insets.png")
             assertEquals(initialSize.second, reducedSize.second)
         } finally {
             cleanupAfterTest(fixture, workspace, emptyList())
@@ -939,7 +939,7 @@ class DenEmulatorAcceptanceTest {
         awaitImeHidden()
     }
 
-    private fun assertExtraKeysAboveIme() {
+    private fun assertExtraKeysMeetIme() {
         awaitImeVisible()
         val deadline = System.currentTimeMillis() + 15_000
         val density = composeRule.activity.resources.displayMetrics.density
@@ -954,8 +954,10 @@ class DenEmulatorAcceptanceTest {
             val escapeBounds = composeRule.onNodeWithText("ESC", useUnmergedTree = true)
                 .getUnclippedBoundsInRoot()
             val escapeBottom = escapeBounds.bottom.value * density
-            details = "ESC bounds=$escapeBounds visibleBottom=$visibleBottom imeBottom=$imeBottom"
-            if (imeBottom > 0 && escapeBottom <= visibleBottom) {
+            val bottomGap = visibleBottom - escapeBottom
+            details = "ESC bounds=$escapeBounds visibleBottom=$visibleBottom imeBottom=$imeBottom " +
+                "bottomGap=$bottomGap maxGap=${7 * density}"
+            if (imeBottom > 0 && bottomGap >= 0 && bottomGap <= 7 * density) {
                 if (imeBottom == stableImeBottom) {
                     stableSamples += 1
                 } else {

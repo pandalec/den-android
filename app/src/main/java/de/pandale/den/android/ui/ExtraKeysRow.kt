@@ -27,7 +27,7 @@ fun ExtraKeysRow(viewModel: DenViewModel) {
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(start = 4.dp, top = 4.dp, end = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
