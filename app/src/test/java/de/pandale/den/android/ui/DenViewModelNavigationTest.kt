@@ -8,7 +8,10 @@ import de.pandale.den.android.client.RouteBridgeTransport
 import de.pandale.den.android.core.AttachLeg
 import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.DenCommand
+import de.pandale.den.android.core.Frame
+import de.pandale.den.android.core.RouteBridgeCodec
 import de.pandale.den.android.core.SessionIdentity
+import de.pandale.den.android.core.StdinWorkspaceTransport
 import de.pandale.den.android.core.WorkspacePicker
 import de.pandale.den.android.ssh.InMemoryDenHostKeyStore
 import java.io.Closeable
@@ -18,11 +21,16 @@ import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.connectbot.terminal.TerminalDimensions
 import org.junit.Assert.assertArrayEquals
@@ -41,7 +49,7 @@ private const val WORKSPACE = "ws-one"
 private const val PING =
     """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":48}"""
 private const val ROWS =
-    """[{"name":"ws-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000}]"""
+    """[{"name":"ws-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000,"cwd":"file://den-d/work/one"}]"""
 private const val ZMX = "ws-one\n"
 
 private class NavLeg(
@@ -77,6 +85,8 @@ private class NavBridge : RouteBridge {
 
     override val input: InputStream = endpointInput
     override val output: OutputStream = endpointOutput
+    val hostWrites: OutputStream = hostOutput
+    val hostReads: InputStream = hostInput
     private val exit = CompletableDeferred<Int>()
     var closed = false
 
@@ -104,9 +114,13 @@ private fun closeQuietly(resource: Closeable) {
     }
 }
 
-private class NavTransport : RouteBridgeTransport {
+private class NavTransport : RouteBridgeTransport, StdinWorkspaceTransport {
     val legs = mutableListOf<NavLeg>()
     val bridges = mutableListOf<NavBridge>()
+    val stdinCommands = mutableListOf<String>()
+    val stdinPayloads = mutableListOf<ByteArray>()
+    val execCommands = mutableListOf<String>()
+    var toolsText: String = "[\"lazygit\",\"yazi\"]"
     var closeCount = 0
     var failDetachViewer = false
     var failList = false
@@ -119,6 +133,7 @@ private class NavTransport : RouteBridgeTransport {
     private var zmxText = ZMX
 
     override suspend fun exec(command: String): CommandResult {
+        execCommands += command
         if (failList && command == DenCommand.list()) {
             throw IllegalStateException("list failure")
         }
@@ -128,11 +143,19 @@ private class NavTransport : RouteBridgeTransport {
         val stdout = when {
             command == DenCommand.ping() -> PING
             command == DenCommand.list() -> rowsText
+            command == DenCommand.tools() -> toolsText
+            command == DenCommand.hostname() -> "den-d"
             command == DenCommand.zmxList() -> zmxText
             command.startsWith("'sh' '-c'") -> "/run/user/1000/den"
             else -> ""
         }
         return CommandResult(command, 0, stdout, "")
+    }
+
+    override suspend fun exec(command: String, stdin: ByteArray): CommandResult {
+        stdinCommands += command
+        stdinPayloads += stdin.copyOf()
+        return exec(command)
     }
 
     override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
@@ -168,21 +191,44 @@ private class NavTransport : RouteBridgeTransport {
 private class NavTerminalFactory : DenTerminalFactory {
     val writes = Collections.synchronizedList(mutableListOf<Pair<String, ByteArray>>())
     val keyboardInputs = Collections.synchronizedMap(mutableMapOf<String, (ByteArray) -> Unit>())
+    val clipboardCopies = Collections.synchronizedMap(mutableMapOf<String, (String) -> Unit>())
+    val pastes = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
 
     override fun create(
         session: String,
         onKeyboardInput: (ByteArray) -> Unit,
         onResize: (TerminalDimensions) -> Unit,
+        onClipboardCopy: (String) -> Unit,
     ): DenTerminal {
         keyboardInputs[session] = onKeyboardInput
+        clipboardCopies[session] = onClipboardCopy
         return object : DenTerminal {
             override val emulator = null
             override fun writeInput(data: ByteArray) {
                 writes += session to data.copyOf()
             }
-            override fun pasteText(text: String) = Unit
+            override fun pasteText(text: String) {
+                pastes += session to text
+            }
             override fun close() = Unit
         }
+    }
+}
+
+private class NavClipboard(
+    var content: ClipboardContent? = null,
+) : ClipboardPort {
+    val textCopies = mutableListOf<String>()
+    val imageCopies = mutableListOf<Pair<String, String>>()
+
+    override fun read(): ClipboardContent? = content
+
+    override fun copyText(text: String) {
+        textCopies += text
+    }
+
+    override fun copyImage(mime: String, data: String) {
+        imageCopies += mime to data
     }
 }
 
@@ -301,6 +347,112 @@ class DenViewModelNavigationTest {
     }
 
     @Test
+    fun leavingTabsDisablesFreshRestoreWithoutDeletingLogin() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            attachWorkspace(first)
+            first.backToWorkspaces()
+            awaitUntil(first) { it.page == DenPage.WORKSPACES && !it.busy }
+
+            val saved = reconnectStore.load()
+            requireNotNull(saved)
+            assertFalse(saved.restoreOnLaunch)
+            assertEquals(WORKSPACE, saved.workspace)
+            firstStore.clear()
+
+            second.restoreReconnect(saved)
+
+            assertEquals(DenPage.CONNECT, second.state.value.page)
+            assertEquals(1, transport.bridges.size)
+            assertEquals(WORKSPACE, reconnectStore.load()?.workspace)
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
+    @Test
+    fun settingsStoreReadDoesNotBlockCaller() = runBlocking {
+        val transport = NavTransport()
+        val delegate = InMemoryReconnectStore()
+        val blockReads = AtomicBoolean(false)
+        val readStarted = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        val reconnectStore = object : ReconnectStore {
+            override fun hasSavedRequest(): Boolean = delegate.hasSavedRequest()
+
+            override fun load(): ReconnectRequest? {
+                if (blockReads.get()) {
+                    readStarted.countDown()
+                    releaseRead.await(5, TimeUnit.SECONDS)
+                }
+                return delegate.load()
+            }
+
+            override fun save(request: ReconnectRequest) = delegate.save(request)
+
+            override fun clear() = delegate.clear()
+        }
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, reconnectStore)
+        try {
+            attachWorkspace(target)
+            blockReads.set(true)
+
+            target.openSettings()
+
+            assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(DenPage.ATTACHED, target.state.value.page)
+            releaseRead.countDown()
+            val settings = awaitUntil(target) { it.page == DenPage.SETTINGS && !it.busy }
+            assertEquals(DenPage.SETTINGS, settings.page)
+        } finally {
+            releaseRead.countDown()
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun settingsDisablesFreshRestoreUntilReturningToTabs() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            attachWorkspace(first)
+            first.openSettings()
+            awaitUntil(first) { it.page == DenPage.SETTINGS && !it.busy }
+            assertFalse(reconnectStore.load()?.restoreOnLaunch == true)
+
+            first.closeSettings()
+            awaitUntil(first) { it.page == DenPage.ATTACHED && !it.busy }
+            assertTrue(reconnectStore.load()?.restoreOnLaunch == true)
+
+            first.openSettings()
+            awaitUntil(first) { it.page == DenPage.SETTINGS && !it.busy }
+            val saved = reconnectStore.load()
+            requireNotNull(saved)
+            assertFalse(saved.restoreOnLaunch)
+            firstStore.clear()
+
+            second.restoreReconnect(saved)
+
+            assertEquals(DenPage.CONNECT, second.state.value.page)
+            assertEquals(1, transport.bridges.size)
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
+    @Test
     fun transientRestoreFailureKeepsSavedLogin() = runBlocking {
         val transport = NavTransport()
         val reconnectStore = InMemoryReconnectStore()
@@ -392,6 +544,33 @@ class DenViewModelNavigationTest {
 
             awaitUntil(target) { leg.inputs.any { input -> input.contentEquals(report) } }
             assertArrayEquals(report, leg.inputs.single())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun mouseClickWritesSgrPressAndReleaseOnlyInMouseMode() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            val leg = transport.legs.single()
+            target.dispatchMouseClick(7, 13)
+            assertTrue(leg.inputs.isEmpty())
+
+            leg.output.send("\u001b[?1002;1006h".encodeToByteArray())
+            awaitUntil(target) { it.mouseWheel }
+            val report = sgrMouseClickReport(7, 13)
+            target.dispatchMouseClick(7, 13)
+            awaitUntil(target) { leg.inputs.isNotEmpty() }
+            assertArrayEquals(report, leg.inputs.single())
+
+            leg.output.send("\u001b[?1006l".encodeToByteArray())
+            awaitUntil(target) { !it.mouseWheel }
+            target.dispatchMouseClick(9, 10)
+            assertEquals(1, leg.inputs.size)
         } finally {
             viewModelStore.clear()
         }
@@ -730,13 +909,13 @@ class DenViewModelNavigationTest {
             val bridge = transport.bridges.single()
 
             target.openSettings()
-            assertEquals(DenPage.SETTINGS, target.state.value.page)
+            awaitUntil(target) { it.page == DenPage.SETTINGS && !it.busy }
             target.onTerminalThemeChange(TerminalTheme.CATPPUCCIN)
             target.onTerminalThemeModeChange(TerminalThemeMode.LIGHT)
             target.onFontSizeChange(14)
             target.closeSettings()
 
-            val restored = target.state.value
+            val restored = awaitUntil(target) { it.page == DenPage.ATTACHED && !it.busy }
             assertEquals(DenPage.ATTACHED, restored.page)
             assertEquals(attached.selectedTab, restored.selectedTab)
             assertEquals(attached.tabs, restored.tabs)
@@ -752,7 +931,9 @@ class DenViewModelNavigationTest {
             target.backToWorkspaces()
             awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
             target.openSettings()
+            awaitUntil(target) { it.page == DenPage.SETTINGS && !it.busy }
             target.closeSettings()
+            awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
             assertEquals(DenPage.WORKSPACES, target.state.value.page)
         } finally {
             viewModelStore.clear()
@@ -819,10 +1000,128 @@ class DenViewModelNavigationTest {
         }
     }
 
+    @Test
+    fun toolRefreshAndOpenUseCurrentWorkspace() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            target.refreshTools()
+            awaitUntil(target) { !it.busy && it.toolsLoaded }
+            assertEquals(listOf("lazygit", "yazi"), target.state.value.tools)
+
+            val from = target.state.value.selectedTab
+            requireNotNull(from)
+            val command = DenCommand.toolTab("lazygit", "/work/one", WORKSPACE, from)
+            target.openTool("lazygit")
+            awaitUntil(target) { !it.busy && transport.execCommands.contains(command) }
+            assertNull(target.state.value.errorText)
+
+            transport.toolsText = "not json"
+            target.refreshTools()
+            awaitUntil(target) { !it.busy && it.toolError != null }
+            assertFalse(target.state.value.toolsLoaded)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun osc52CopyAndTextPasteUseAndroidClipboardPort() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = NavClipboard(content = ClipboardContent.Text("pasted text"))
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+
+            terminalFactory.clipboardCopies.getValue(session).invoke("remote text")
+
+            assertEquals(listOf("remote text"), clipboard.textCopies)
+            assertEquals("text/plain", target.state.value.clipboardMime)
+            target.pasteTerminalClipboard(session)
+            awaitUntil(target) { !it.busy && terminalFactory.pastes.isNotEmpty() }
+            assertEquals(listOf(session to "pasted text"), terminalFactory.pastes)
+            assertTrue(transport.stdinCommands.isEmpty())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun remoteImageRequestCopiesBytesToAndroidClipboard() = runBlocking {
+        val transport = NavTransport()
+        val clipboard = NavClipboard()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, clipboardPort = clipboard)
+        try {
+            attachWorkspace(target)
+            val bridge = transport.bridges.single()
+            withContext(Dispatchers.IO) {
+                RouteBridgeCodec.writeMagic(bridge.hostWrites)
+                assertTrue(RouteBridgeCodec.readMagic(bridge.hostReads))
+                RouteBridgeCodec.writeFrame(bridge.hostWrites, Frame.open(91L))
+                val line = """{"op":"clipboard","mime":"image/png","data":"aGVsbG8="}""" +
+                    "\n"
+                RouteBridgeCodec.writeFrame(
+                    bridge.hostWrites,
+                    Frame.data(91L, line.encodeToByteArray()),
+                )
+            }
+
+            awaitUntil(target) { clipboard.imageCopies.isNotEmpty() }
+
+            assertEquals(listOf("image/png" to "aGVsbG8="), clipboard.imageCopies)
+            assertEquals("image/png", target.state.value.clipboardMime)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun androidImagePasteSendsBase64OverSshStdin() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = NavClipboard(
+            content = ClipboardContent.Image("image/png", "aGVsbG8="),
+        )
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+
+            target.pasteTerminalClipboard(session)
+
+            awaitUntil(target) { !it.busy && transport.stdinCommands.isNotEmpty() }
+            assertEquals(listOf(DenCommand.clipboard("image/png")), transport.stdinCommands)
+            assertTrue(transport.stdinPayloads.single().contentEquals("aGVsbG8=".encodeToByteArray()))
+            assertTrue(terminalFactory.pastes.isEmpty())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
     private fun viewModel(
         store: ViewModelStore,
         transport: NavTransport,
         reconnectStore: ReconnectStore = InMemoryReconnectStore(),
+        clipboardPort: ClipboardPort = ClipboardPort.NO_OP,
         transportFactory: () -> NavTransport = { transport },
         terminalFactory: DenTerminalFactory = NavTerminalFactory(),
         terminalEventGate: suspend () -> Unit = {},
@@ -835,6 +1134,7 @@ class DenViewModelNavigationTest {
                         terminalFactory = terminalFactory,
                         hostKeyStore = InMemoryDenHostKeyStore(),
                         reconnectStore = reconnectStore,
+                        clipboardPort = clipboardPort,
                         transportFactory = { config -> transportFactory() },
                         terminalEventGate = terminalEventGate,
                         attachPublicationGate = attachPublicationGate,

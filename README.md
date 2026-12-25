@@ -78,11 +78,16 @@ tests, and host/GitHub APK builds.
 ### Installed-APK VM integration
 
 `scripts/den_android_integration.py` installs the debug app and androidTest APKs,
-loads both test configurations, runs all 46 installed-APK checks (45 instrumentation
+loads both test configurations, runs all 56 installed-APK checks (55 instrumentation
 tests plus real Gboard input), pulls screenshots, and scans the evidence for private
 keys and password properties. The app must be debuggable so the runner can use
 `run-as`. The runner removes existing app and test packages first, so fresh installs
 and signing-key changes are supported.
+
+The real Neovim case expects the current den.nvim checkout at `den.nvim` inside the
+configured remote `runtimeDir`. The real Vibe case expects `vibe` 3.2.4 on the test
+`PATH`. Both cases create isolated remote configuration and work directories; the
+Vibe case uses a dummy key and never reads the user's Vibe configuration.
 
 Copy the two Python drivers, both APKs, and both properties files into den-e, then
 run from that directory:

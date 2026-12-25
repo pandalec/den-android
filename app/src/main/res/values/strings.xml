@@ -65,5 +65,11 @@
     <string name="tab_overview_selected">Selected</string>
     <string name="attached_error">Error: %1$s</string>
     <string name="close_requested_notice">Host requested close for %1$s; detached locally.</string>
+    <string name="open_tool">Open tool</string>
+    <string name="tools_title">Workspace tools</string>
+    <string name="tools_loading">Loading tools...</string>
+    <string name="tools_empty">No tools configured in den.toml.</string>
+    <string name="tools_error">Could not list tools: %1$s</string>
+    <string name="tools_close">Close</string>
     <string name="busy">Working...</string>
 </resources>

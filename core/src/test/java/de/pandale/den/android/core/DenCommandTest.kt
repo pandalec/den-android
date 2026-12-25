@@ -16,6 +16,14 @@ class DenCommandTest {
     fun buildsQueryClaimAndExistingSessionCommands() {
         assertEquals("'den' 'list' '--json'", DenCommand.list())
         assertEquals("'den' 'ping' '--json'", DenCommand.ping())
+        assertEquals("'den' 'tools' '--json'", DenCommand.tools())
+        assertEquals("'hostname'", DenCommand.hostname())
+        assertEquals("'den' 'clipboard' 'image/png'", DenCommand.clipboard("image/png"))
+        assertEquals(
+            "'env' 'DEN_SESSION=workspace-one:editor' 'DEN_WORKSPACE=workspace-one' " +
+                "'den' 'tab' 'lazygit' '/work/one'",
+            DenCommand.toolTab("lazygit", "/work/one", "workspace-one", identity.name),
+        )
         assertEquals("'zmx' 'list' '--short'", DenCommand.zmxList())
         assertEquals(
             "'zmx' 'history' 'workspace-one:editor' '--vt' '--screen'",
@@ -102,6 +110,22 @@ class DenCommandTest {
             assertThrows(IllegalArgumentException::class.java) {
                 attach(identity.copy(name = name))
             }
+        }
+    }
+
+    @Test
+    fun rejectsInvalidToolCommands() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DenCommand.toolTab("", "/work/one", "workspace-one", identity.name)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DenCommand.toolTab("lazygit", "relative", "workspace-one", identity.name)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DenCommand.toolTab("lazygit", "/work/one", "bad workspace", identity.name)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DenCommand.clipboard("text/plain")
         }
     }
 

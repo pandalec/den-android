@@ -5,6 +5,7 @@ import de.pandale.den.android.client.RouteBridgeTransport
 import de.pandale.den.android.core.AttachLeg
 import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.SessionIdentity
+import de.pandale.den.android.core.StdinWorkspaceTransport
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -45,13 +46,15 @@ class SshHostKeyUnknownException(
 
 class CbsshWorkspaceTransport private constructor(
     private val client: SshClient,
-) : RouteBridgeTransport {
+) : RouteBridgeTransport, StdinWorkspaceTransport {
     override val supportsModeHistory: Boolean = true
     private val closed = AtomicBoolean(false)
 
     companion object {
         private const val ATTACH_HANDSHAKE_TIMEOUT_MS = 15_000L
         private const val EXEC_TIMEOUT_MS = 10_000L
+        private const val STDIN_EXEC_TIMEOUT_MS = 30_000L
+        private const val SSH_WRITE_BYTES = 16 * 1024
 
         suspend fun connect(config: DenSshConfig): CbsshWorkspaceTransport {
             val client = SshClient(
@@ -111,28 +114,49 @@ class CbsshWorkspaceTransport private constructor(
         }
     }
 
-    override suspend fun exec(command: String): CommandResult {
+    override suspend fun exec(command: String): CommandResult = execInternal(command, null)
+
+    override suspend fun exec(command: String, stdin: ByteArray): CommandResult =
+        execInternal(command, stdin)
+
+    private suspend fun execInternal(command: String, stdin: ByteArray?): CommandResult {
         val session = openSession()
         try {
             if (!session.requestExec(command)) {
                 throw SshTransportException("SSH server rejected exec")
             }
-            return withTimeout(EXEC_TIMEOUT_MS) {
+            val timeout = if (stdin == null) EXEC_TIMEOUT_MS else STDIN_EXEC_TIMEOUT_MS
+            return withTimeout(timeout) {
                 coroutineScope {
                     val stdout = async { session.stdout.readAll() }
                     val stderr = async { session.stderr.readAll() }
-                    val exit = session.exitInfo.await()
+                    val writer = if (stdin == null) {
+                        null
+                    } else {
+                        async {
+                            var offset = 0
+                            while (offset < stdin.size) {
+                                val end = minOf(offset + SSH_WRITE_BYTES, stdin.size)
+                                session.write(stdin.copyOfRange(offset, end))
+                                offset = end
+                            }
+                            session.sendEof()
+                        }
+                    }
+                    val exit = async { session.exitInfo.await() }
+                    writer?.await()
+                    val status = exit.await()
                     val output = stdout.await()
                     val error = stderr.await()
-                    val exitCode = when (exit) {
+                    val exitCode = when (status) {
                         is SessionExit.Status -> {
-                            if (exit.code !in 0L..255L) {
-                                throw SshTransportException("SSH command returned invalid exit status ${exit.code}")
+                            if (status.code !in 0L..255L) {
+                                throw SshTransportException("SSH command returned invalid exit status ${status.code}")
                             }
-                            exit.code.toInt()
+                            status.code.toInt()
                         }
                         is SessionExit.Signal -> throw SshTransportException(
-                            "SSH command terminated by signal ${exit.signalName}",
+                            "SSH command terminated by signal ${status.signalName}",
                         )
                         null -> throw SshTransportException("SSH command exited without a status")
                     }

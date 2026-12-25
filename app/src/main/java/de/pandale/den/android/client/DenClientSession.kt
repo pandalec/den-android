@@ -6,10 +6,13 @@ import de.pandale.den.android.core.ClientRequest
 import de.pandale.den.android.core.ClientRequestParser
 import de.pandale.den.android.core.ControllerState
 import de.pandale.den.android.core.DenCommand
+import de.pandale.den.android.core.DenListJson
+import de.pandale.den.android.core.DenToolsJson
 import de.pandale.den.android.core.RenderTab
 import de.pandale.den.android.core.RouteClientEndpoint
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
+import de.pandale.den.android.core.StdinWorkspaceTransport
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceAttach
 import de.pandale.den.android.core.WorkspaceController
@@ -372,6 +375,12 @@ class DenClientSession internal constructor(
         controller.listWorkspaces()
     }
 
+    suspend fun listTools(): List<String> = withLock {
+        checkOpen()
+        val result = transport.exec(DenCommand.tools()).requireSuccess()
+        DenToolsJson.parse(result.stdout)
+    }
+
     suspend fun createRoute(): ViewerRoute = withLock {
         checkOpen()
         createRouteLocked(transport)
@@ -447,6 +456,45 @@ class DenClientSession internal constructor(
         state
     }
 
+    suspend fun openTool(
+        workspace: String,
+        fromSession: String,
+        tool: String,
+    ): ControllerState {
+        val pending = withLock {
+            checkOpen()
+            val state = controller.state() ?: throw IllegalStateException("no workspace attached")
+            check(state.plan.workspace == workspace) { "tool workspace is not attached" }
+            check(state.legs.any { it.identity.name == fromSession }) {
+                "tool origin is not attached: $fromSession"
+            }
+            val source = transport
+            val rows = DenListJson.parse(source.exec(DenCommand.list()).requireSuccess().stdout)
+            val cwd = rows.firstOrNull {
+                it.host == null && it.name == workspace && !it.cwd.isNullOrBlank()
+            }?.cwd ?: rows.firstOrNull {
+                it.host == null && it.workspace == workspace && !it.cwd.isNullOrBlank()
+            }?.cwd ?: throw IllegalStateException("No local directory is known for $workspace")
+            val hostname = source.exec(DenCommand.hostname()).requireSuccess().stdout.trim()
+            require(hostname.isNotBlank() && hostname.none { it.isISOControl() }) {
+                "remote hostname is invalid"
+            }
+            val directory = DenListJson.localDirectory(cwd, hostname)
+                ?: throw IllegalStateException("No local directory is known for $workspace")
+            val command = DenCommand.toolTab(tool, directory, workspace, fromSession)
+            Triple(source, state.route.path, command)
+        }
+        val (source, routePath, command) = pending
+        source.exec(command).requireSuccess()
+        return withLock {
+            checkOpen()
+            check(transport === source && currentRoute?.route?.path == routePath) {
+                "workspace route changed while opening $tool"
+            }
+            controller.state() ?: throw IllegalStateException("no workspace attached")
+        }
+    }
+
     private suspend fun openWorkspaceFromPicker(
         request: ClientRequest.OpenWorkspace,
     ): ControllerState = withLock {
@@ -484,6 +532,17 @@ class DenClientSession internal constructor(
         val leg = state.legs.singleOrNull { leg -> leg.identity.name == session }
             ?: throw IllegalArgumentException("input names an unattached session: $session")
         leg.writeInput(data)
+    }
+
+    suspend fun putClipboard(mime: String, data: String) {
+        withLock {
+            checkOpen()
+            check(controller.state() != null) { "no workspace attached" }
+            require(ClientRequestParser.decodeImageData(data).isNotEmpty())
+            val source = transport as? StdinWorkspaceTransport
+                ?: throw IllegalStateException("SSH transport does not support clipboard input")
+            source.exec(DenCommand.clipboard(mime), data.encodeToByteArray()).requireSuccess()
+        }
     }
 
     suspend fun resize(

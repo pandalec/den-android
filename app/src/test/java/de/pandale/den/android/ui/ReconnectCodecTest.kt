@@ -3,7 +3,9 @@ package de.pandale.den.android.ui
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.OpenSshPublicKey
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReconnectCodecTest {
@@ -24,6 +26,7 @@ class ReconnectCodecTest {
         requireNotNull(decoded)
         assertEquals(request.workspace, decoded.workspace)
         assertEquals(request.selectedTab, decoded.selectedTab)
+        assertTrue(decoded.restoreOnLaunch)
         assertEquals(config.host, decoded.config.host)
         assertEquals(config.port, decoded.config.port)
         assertEquals(config.username, decoded.config.username)
@@ -50,6 +53,20 @@ class ReconnectCodecTest {
         assertEquals("", decoded.config.privateKeyData)
         assertNull(decoded.config.hostKey)
         assertNull(decoded.config.passphrase)
+    }
+
+    @Test
+    fun missingOrDisabledLaunchMarkerDoesNotRestore() {
+        val legacy = ReconnectCodec.decode(
+            """{"workspace":"ws","selectedTab":"ws","host":"10.0.0.1","port":22,"username":"p","privateKey":"","passphrase":"","password":"pw","hostKey":""}""",
+        )
+        requireNotNull(legacy)
+        assertFalse(legacy.restoreOnLaunch)
+
+        val disabled = legacy.copy(restoreOnLaunch = false)
+        val decoded = ReconnectCodec.decode(ReconnectCodec.encode(disabled))
+        requireNotNull(decoded)
+        assertFalse(decoded.restoreOnLaunch)
     }
 
     @Test

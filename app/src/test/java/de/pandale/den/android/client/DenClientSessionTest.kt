@@ -10,6 +10,7 @@ import de.pandale.den.android.core.FrameType
 import de.pandale.den.android.core.RouteBridgeCodec
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
+import de.pandale.den.android.core.StdinWorkspaceTransport
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceController
 import de.pandale.den.android.core.WorkspacePicker
@@ -64,7 +65,7 @@ private const val PING_WITHOUT_READY =
 private val ROWS =
     """
     [
-      {"name":"workspace-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000},
+      {"name":"workspace-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000,"cwd":"file://den-d/work/one"},
       {"name":"workspace-one:editor","kind":"tab","display":"editor","workspace":"workspace-one","created":42,"pid":1234},
       {"name":"workspace-one:alpha","kind":"tab","display":"alpha","workspace":"workspace-one","created":41,"pid":1200},
       {"name":"workspace-two:editor","kind":"tab","display":"editor","workspace":"workspace-two","created":43,"pid":1300}
@@ -171,9 +172,11 @@ private class FakeTransport(
     var rowsText: String = ROWS,
     var zmxText: String = ZMX,
     private val runtimeDir: String = RUNTIME_DIR,
-) : RouteBridgeTransport {
+) : RouteBridgeTransport, StdinWorkspaceTransport {
     val events = mutableListOf<String>()
     val execCommands = mutableListOf<String>()
+    val stdinCommands = mutableListOf<String>()
+    val stdinPayloads = mutableListOf<ByteArray>()
     val attachCommands = mutableListOf<String>()
     val sessionAttachCommands = mutableListOf<String>()
     val attachIdentities = mutableListOf<SessionIdentity>()
@@ -195,10 +198,13 @@ private class FakeTransport(
     var eagerOutputFor: String? = null
     var eagerOutput: ByteArray? = null
     var modeHistory: ByteArray = byteArrayOf()
+    var toolsText: String = "[\"lazygit\",\"yazi\"]"
+    var execHook: (suspend (String) -> Unit)? = null
 
     override suspend fun exec(command: String): CommandResult {
         events += "exec:$command"
         execCommands += command
+        execHook?.invoke(command)
         if (command == failExec) {
             throw IOException("exec failure")
         }
@@ -217,11 +223,19 @@ private class FakeTransport(
         val stdout = when (command) {
             DenCommand.ping() -> pingText
             DenCommand.list() -> rowsText
+            DenCommand.tools() -> toolsText
+            DenCommand.hostname() -> "den-d"
             DenCommand.zmxList() -> zmxText
             RUNTIME_DIR_COMMAND -> runtimeDir
             else -> ""
         }
         return CommandResult(command, 0, stdout, "")
+    }
+
+    override suspend fun exec(command: String, stdin: ByteArray): CommandResult {
+        stdinCommands += command
+        stdinPayloads += stdin.copyOf()
+        return exec(command)
     }
 
     override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
@@ -712,6 +726,65 @@ class DenClientSessionTest {
         )
         expectIllegalArgument { session.writeInput("workspace-one:ghost", byteArrayOf(5)) }
         expectIllegalArgument { session.resize("workspace-one:ghost", 1, 1, 1, 1) }
+        session.detach()
+    }
+
+    @Test
+    fun clipboardImageUsesStdinAndRequiresAnAttachedWorkspace() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        val data = "aGVsbG8="
+
+        expectIllegalState { session.putClipboard("image/png", data) }
+        session.takeover(WORKSPACE, session.createRoute())
+        session.putClipboard("image/png", data)
+
+        assertEquals(listOf(DenCommand.clipboard("image/png")), transport.stdinCommands)
+        assertTrue(transport.stdinPayloads.single().contentEquals(data.encodeToByteArray()))
+        assertFalse(transport.stdinCommands.single().contains(data))
+        session.detach()
+        expectIllegalState { session.putClipboard("image/png", data) }
+    }
+
+    @Test(timeout = 20_000)
+    fun toolOpenAllowsEnsureTabBeforeCommandReturns() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        session.takeover(WORKSPACE, session.createRoute())
+        val from = session.state()?.selected?.identity?.name
+            ?: throw AssertionError("no selected session")
+        val command = DenCommand.toolTab("late", "/work/one", WORKSPACE, from)
+        transport.execHook = { current ->
+            if (current == command) {
+                addLateTab(transport)
+                session.ensureTab(WORKSPACE, LATE.name)
+            }
+        }
+
+        assertEquals(listOf("lazygit", "yazi"), session.listTools())
+        val opened = session.openTool(WORKSPACE, from, "late")
+
+        assertEquals(LATE.name, opened.selected.identity.name)
+        assertTrue(transport.execCommands.contains(command))
+        assertTrue(transport.execCommands.contains(DenCommand.tools()))
+        assertTrue(transport.execCommands.contains(DenCommand.hostname()))
+        session.detach()
+    }
+
+    @Test
+    fun toolOpenRejectsCwdOwnedByAnotherHost() = runSessionTest {
+        val transport = FakeTransport(
+            rowsText = ROWS.replace("file://den-d/work/one", "file://other-host/work/one"),
+        )
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        session.takeover(WORKSPACE, session.createRoute())
+        val from = session.state()?.selected?.identity?.name
+            ?: throw AssertionError("no selected session")
+
+        val error = expectIllegalState { session.openTool(WORKSPACE, from, "lazygit") }
+
+        assertTrue(error.message.orEmpty().contains("No local directory"))
+        assertFalse(transport.execCommands.any { it.contains("'den' 'tab'") })
         session.detach()
     }
 

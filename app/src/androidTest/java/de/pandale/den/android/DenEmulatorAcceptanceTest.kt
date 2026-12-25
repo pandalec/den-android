@@ -2,6 +2,8 @@ package de.pandale.den.android
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -41,14 +44,16 @@ import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.DenCommand
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
+import de.pandale.den.android.core.StdinWorkspaceTransport
 import de.pandale.den.android.core.WorkspaceAttach
 import de.pandale.den.android.core.WorkspaceController
 import de.pandale.den.android.core.WorkspacePicker
-import de.pandale.den.android.core.WorkspaceTransport
 import de.pandale.den.android.core.ZmxList
 import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.OpenSshPublicKey
+import de.pandale.den.android.ui.AndroidClipboardPort
+import de.pandale.den.android.ui.ClipboardContent
 import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenTheme
 import de.pandale.den.android.ui.TerminalFont
@@ -62,6 +67,7 @@ import de.pandale.den.android.ui.ExtraKeysConfig
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 import de.pandale.den.android.ui.SharedPreferencesThemeStore
 import de.pandale.den.android.ui.StickyState
+import de.pandale.den.android.ui.sgrMouseClickReport
 import de.pandale.den.android.ui.typeface
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
@@ -315,9 +321,9 @@ class DenEmulatorAcceptanceTest {
     }
 
     @Test
-    fun twoTabsFitWindowWithoutScrolling() {
+    fun rootAndTwoTabsFitWindowWithoutScrolling() {
         val workspace = "android-emulator-two-tabs-${System.currentTimeMillis()}"
-        val tabs = listOf("alpha")
+        val tabs = listOf("alpha", "editor")
         var fixture: FixtureTransport? = null
         try {
             val current = runBlocking {
@@ -333,26 +339,265 @@ class DenEmulatorAcceptanceTest {
             clearKeyFormState()
             viewModel.takeover(workspace)
             val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
-            assertEquals(2, attached.tabs.size)
+            assertEquals(3, attached.tabs.size)
 
-            val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
-            val rootWidth = rootBounds.right.value - rootBounds.left.value
-            val widths = attached.tabs.map { tab ->
-                val node = composeRule.onNodeWithText(tab.title)
+            val rowBounds = composeRule.onNodeWithTag("attached-tab-row").getUnclippedBoundsInRoot()
+            val rowWidth = rowBounds.right.value - rowBounds.left.value
+            val tabNodes = composeRule.onAllNodesWithTag("attached-tab")
+            assertEquals(3, tabNodes.fetchSemanticsNodes().size)
+            val widths = attached.tabs.indices.map { index ->
+                val node = tabNodes[index]
                 node.assertIsDisplayed()
                 val bounds = node.getUnclippedBoundsInRoot()
-                assertTrue(bounds.left.value >= rootBounds.left.value - 1f)
-                assertTrue(bounds.right.value <= rootBounds.right.value + 1f)
+                assertTrue(bounds.left.value >= rowBounds.left.value - 1f)
+                assertTrue(bounds.right.value <= rowBounds.right.value + 1f)
                 bounds.right.value - bounds.left.value
             }
-            assertTrue("tab widths=$widths", abs(widths[0] - widths[1]) <= 1f)
+            assertTrue("tab widths=$widths", widths.zipWithNext().all { abs(it.first - it.second) <= 1f })
             assertTrue(
-                "tab widths=$widths root=$rootWidth",
-                widths[0] + widths[1] <= rootWidth + 1f,
+                "tab widths=$widths row=$rowWidth",
+                widths.sum() <= rowWidth + 1f,
             )
             captureScreenshot("shot-two-tabs.png")
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun toolPickerOpensConfiguredTabAndReusesIt() {
+        val workspace = "android-emulator-tools-${System.currentTimeMillis()}"
+        val tabs = listOf("lazygit")
+        val toolSession = "$workspace:lazygit"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            composeRule.onNodeWithContentDescription("Open tool").performClick()
+            awaitState { it.toolsLoaded && !it.busy }
+            composeRule.onNodeWithText("Workspace tools").assertIsDisplayed()
+            composeRule.onNodeWithTag("tool-picker-lazygit").performClick()
+
+            val attached = awaitState(90_000) {
+                !it.busy && it.page == DenPage.ATTACHED && it.selectedTab == toolSession &&
+                    it.tabs.any { tab -> tab.session == toolSession }
+            }
+            assertEquals(2, attached.tabs.size)
+            assertNull(attached.errorText)
+            awaitState(30_000) { it.outputText.contains("TOOL_OK") }
+            val emulator = viewModel.terminalFor(toolSession)
+                ?: throw AssertionError("no tool terminal")
+            typeText(emulator, "printf 'TOOL_INPUT_%s\\n' OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("TOOL_INPUT_OK") }
+            captureScreenshot("shot-tool-picker-open.png")
+
+            composeRule.onNodeWithContentDescription("Open tool").performClick()
+            awaitState { it.toolsLoaded && !it.busy }
+            composeRule.onNodeWithTag("tool-picker-lazygit").performClick()
+            val reused = awaitState(30_000) { !it.busy && it.selectedTab == toolSession }
+            assertEquals(2, reused.tabs.size)
+            assertNull(reused.errorText)
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun neovimLeaderGgOpensConfiguredToolTab() {
+        val workspace = "android-emulator-nvim-${System.currentTimeMillis()}"
+        val nvimSession = "$workspace:nvim"
+        val toolSession = "$workspace:lazygit"
+        val tabs = listOf("nvim", "lazygit")
+        var fixture: FixtureTransport? = null
+        var workDir: String? = null
+        var initPath: String? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                val home = created.exec(
+                    ShellQuote.command(listOf("sh", "-c", "printf '%s' \"${'$'}HOME\"")),
+                ).requireSuccess().stdout
+                val directory = "$home/$workspace"
+                val init = "${config.runtimeDir}/$workspace-init.lua"
+                workDir = directory
+                initPath = init
+                created.exec(ShellQuote.command(listOf("mkdir", "-p", directory))).requireSuccess()
+                created.exec(ShellQuote.command(listOf("git", "-C", directory, "init"))).requireSuccess()
+                created.exec(
+                    ShellQuote.command(
+                        listOf("test", "-f", "${config.runtimeDir}/den.nvim/lua/den/init.lua"),
+                    ),
+                ).requireSuccess()
+                writeRemoteFile(
+                    created,
+                    init,
+                    """
+                    vim.g.mapleader = " "
+                    vim.opt.runtimepath:prepend(vim.env.DEN_NVIM_PLUGIN)
+                    vim.keymap.set("n", "<leader>gg", function() require("den.tools").lazygit() end)
+                    """.trimIndent(),
+                )
+                created.exec(
+                    ShellQuote.command(listOf("zmx", "kill", workspace, nvimSession, toolSession, "--force")),
+                )
+                createShellWorkspace(created, workspace)
+                startRemoteCommand(
+                    created,
+                    nvimSession,
+                    directory,
+                    listOf(
+                        "env",
+                        "DEN_SESSION=$nvimSession",
+                        "DEN_WORKSPACE=$workspace",
+                        "DEN_NVIM_PLUGIN=${config.runtimeDir}/den.nvim",
+                        "nvim",
+                        "-u",
+                        init,
+                    ),
+                )
+                created.exec(
+                    ShellQuote.command(
+                        listOf(
+                            "zmx",
+                            "set",
+                            nvimSession,
+                            "kind=tab",
+                            "workspace=$workspace",
+                            "tab=nvim",
+                        ),
+                    ),
+                ).requireSuccess()
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 2) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy && it.tabs.size == 2 }
+            clickTab("nvim")
+            awaitState { it.selectedTab == nvimSession && !it.busy }
+            val emulator = viewModel.terminalFor(nvimSession)
+                ?: throw AssertionError("no Neovim terminal")
+            runBlocking { awaitRemoteScreen(current, nvimSession, "~", 60_000) }
+
+            typeText(emulator, " gg")
+
+            val attached = awaitState(90_000) {
+                !it.busy && it.page == DenPage.ATTACHED && it.selectedTab == toolSession &&
+                    it.tabs.any { tab -> tab.session == toolSession }
+            }
+            assertEquals(3, attached.tabs.size)
+            assertNull(attached.errorText)
+            awaitState(30_000) { it.outputText.contains("TOOL_OK") }
+            val tool = viewModel.terminalFor(toolSession)
+                ?: throw AssertionError("no configured tool terminal")
+            typeText(tool, "printf 'NVIM_TOOL_INPUT_%s\\n' OK")
+            tool.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("NVIM_TOOL_INPUT_OK") }
+            captureScreenshot("shot-neovim-leader-gg.png")
+        } finally {
+            cleanupAfterTest(
+                fixture,
+                workspace,
+                tabs,
+                remotePaths = listOfNotNull(workDir, initPath),
+            )
+        }
+    }
+
+    @Test
+    fun imageClipboardRoundTripsThroughRemoteWaylandAndAndroid() {
+        val workspace = "android-emulator-clipboard-${System.currentTimeMillis()}"
+        val first = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01,
+        )
+        val second = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x02, 0x03,
+        )
+        val first64 = Base64.encodeToString(first, Base64.NO_WRAP)
+        val second64 = Base64.encodeToString(second, Base64.NO_WRAP)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val port = AndroidClipboardPort(context)
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val remoteCopy = ShellQuote.command(
+                listOf(
+                    "env",
+                    "WAYLAND_DISPLAY=wayland-1",
+                    "sh",
+                    "-c",
+                    "wl-copy --type image/png >/dev/null 2>&1",
+                ),
+            )
+            runBlocking { current.exec(remoteCopy, first).requireSuccess() }
+
+            composeRule.waitUntil(20_000) {
+                val content = runCatching { port.read() }.getOrNull()
+                content is ClipboardContent.Image && content.mime == "image/png" &&
+                    content.data == first64
+            }
+
+            port.copyImage("image/png", second64)
+            viewModel.pasteTerminalClipboard(workspace)
+            val remoteRead = ShellQuote.command(
+                listOf(
+                    "env",
+                    "WAYLAND_DISPLAY=wayland-1",
+                    "sh",
+                    "-c",
+                    "wl-paste --type image/png | base64 -w0",
+                ),
+            )
+            val deadline = System.currentTimeMillis() + 30_000
+            var remote = ""
+            while (true) {
+                val state = viewModel.state.value
+                if (state.errorText != null) {
+                    throw AssertionError("image paste failed: ${state.errorText}")
+                }
+                remote = runBlocking { current.exec(remoteRead).requireSuccess().stdout }
+                if (!state.busy && remote == second64) {
+                    break
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    throw AssertionError(
+                        "image paste timed out: busy=${state.busy} remoteMatch=${remote == second64}",
+                    )
+                }
+                Thread.sleep(100)
+            }
+            assertEquals(second64, remote)
+            captureScreenshot("shot-image-clipboard.png")
+        } finally {
+            port.copyText("")
+            File(context.cacheDir, "clipboard").deleteRecursively()
+            cleanupAfterTest(fixture, workspace, emptyList())
         }
     }
 
@@ -494,6 +739,66 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             assertNull(preferences.getString(SharedPreferencesReconnectStore.REQUEST_KEY, null))
         } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun autoReconnectStaysOnConnectWhenLastPageWasNotTabs() {
+        val workspace = "android-emulator-restore-gate-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            for (lastPage in listOf(DenPage.WORKSPACES, DenPage.SETTINGS)) {
+                driveConnect(config.hostKey)
+                awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+                clearKeyFormState()
+                viewModel.takeover(workspace)
+                awaitState { it.page == DenPage.ATTACHED && !it.busy }
+                if (lastPage == DenPage.WORKSPACES) {
+                    viewModel.backToWorkspaces()
+                    awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+                } else {
+                    viewModel.openSettings()
+                    awaitState { it.page == DenPage.SETTINGS && !it.busy }
+                }
+                val saved = SharedPreferencesReconnectStore(
+                    InstrumentationRegistry.getInstrumentation().targetContext,
+                ).load()
+                assertFalse(saved?.restoreOnLaunch ?: true)
+
+                composeRule.activity.intent.putExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE, true)
+                composeRule.activity.viewModelStore.clear()
+                composeRule.activityRule.scenario.recreate()
+                Thread.sleep(4500)
+
+                assertEquals(DenPage.CONNECT, viewModel.state.value.page)
+                assertFalse(viewModel.state.value.busy)
+                assertEquals(tabs.size + 1, runBlocking { readWorkspace(current, workspace, tabs.size + 1) }.legs.size)
+                composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
+            }
+
+            composeRule.activity.intent.putExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE, true)
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+            Thread.sleep(4500)
+
+            assertEquals(DenPage.CONNECT, viewModel.state.value.page)
+            assertFalse(viewModel.state.value.busy)
+            assertFalse(
+                SharedPreferencesReconnectStore(
+                    InstrumentationRegistry.getInstrumentation().targetContext,
+                ).load()?.restoreOnLaunch ?: true,
+            )
+        } finally {
+            composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
             cleanupAfterTest(fixture, workspace, tabs)
         }
     }
@@ -742,7 +1047,7 @@ class DenEmulatorAcceptanceTest {
                     .isEmpty(),
             )
             composeRule.onNodeWithContentDescription("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("app-theme-light").performClick()
             awaitState { it.theme == DenTheme.LIGHT }
             composeRule.onNodeWithTag("app-theme-light").assertIsSelected()
@@ -769,7 +1074,7 @@ class DenEmulatorAcceptanceTest {
             composeRule.activityRule.scenario.recreate()
             awaitState { it.theme == DenTheme.DARK && it.page == DenPage.CONNECT }
             composeRule.onNodeWithContentDescription("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("app-theme-dark").assertIsSelected()
             assertTrue(rootBackgroundLuminance() < 0.5)
 
@@ -816,7 +1121,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("terminal-theme-catppuccin").performClick()
             awaitState { it.terminalTheme == TerminalTheme.CATPPUCCIN }
             composeRule.onNodeWithText("14 sp").performClick()
@@ -853,7 +1158,7 @@ class DenEmulatorAcceptanceTest {
             composeRule.activityRule.scenario.recreate()
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             composeRule.onNodeWithContentDescription("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("terminal-theme-catppuccin").assertIsSelected()
             composeRule.onNodeWithText("14 sp").assertIsSelected()
         } finally {
@@ -907,7 +1212,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("terminal-theme-catppuccin").performClick()
             awaitState { it.terminalTheme == TerminalTheme.CATPPUCCIN }
             composeRule.onNodeWithTag("terminal-theme-mode-custom").assertIsSelected()
@@ -919,7 +1224,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("terminal-theme-mode-light").performClick()
             awaitState {
                 it.terminalThemeMode == TerminalThemeMode.LIGHT &&
@@ -937,7 +1242,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("terminal-theme-mode-dark").performClick()
             awaitState {
                 it.terminalThemeMode == TerminalThemeMode.DARK &&
@@ -951,7 +1256,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("terminal-theme-mode-system").performClick()
             awaitState { it.terminalThemeMode == TerminalThemeMode.SYSTEM }
             assertEquals(
@@ -992,7 +1297,7 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             composeRule.onNodeWithContentDescription("Settings").performClick()
             awaitState {
-                it.page == DenPage.SETTINGS &&
+                it.page == DenPage.SETTINGS && !it.busy &&
                     it.terminalThemeMode == TerminalThemeMode.SYSTEM
             }
             composeRule.onNodeWithTag("terminal-theme-mode-system")
@@ -1046,7 +1351,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithText("JetBrains Mono NF").performScrollTo().performClick()
             awaitState { it.terminalFont == TerminalFont.JETBRAINS_MONO_NERD }
             assertEquals(
@@ -1098,7 +1403,7 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             composeRule.onNodeWithContentDescription("Settings").performClick()
             awaitState {
-                it.page == DenPage.SETTINGS &&
+                it.page == DenPage.SETTINGS && !it.busy &&
                     it.terminalFont == TerminalFont.JETBRAINS_MONO_NERD
             }
             composeRule.onNodeWithText("JetBrains Mono NF").performScrollTo().assertIsSelected()
@@ -1217,7 +1522,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("extra-key-visible-ESC")
                 .performScrollTo()
                 .performClick()
@@ -1263,7 +1568,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Workspace actions").performClick()
             composeRule.onNodeWithText("Settings").performClick()
-            awaitState { it.page == DenPage.SETTINGS }
+            awaitState { it.page == DenPage.SETTINGS && !it.busy }
             composeRule.onNodeWithTag("extra-keys-enabled").performScrollTo().performClick()
             awaitState { !it.extraKeys.enabled }
             composeRule.onNodeWithText("Back").performScrollTo().performClick()
@@ -1281,7 +1586,7 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             composeRule.onNodeWithContentDescription("Settings").performClick()
             val restored = awaitState {
-                it.page == DenPage.SETTINGS && !it.extraKeys.enabled &&
+                it.page == DenPage.SETTINGS && !it.busy && !it.extraKeys.enabled &&
                     it.extraKeys.order.take(2) == listOf(ExtraKey.TAB, ExtraKey.ESC) &&
                     ExtraKey.ESC !in it.extraKeys.visible
             }
@@ -1423,6 +1728,230 @@ class DenEmulatorAcceptanceTest {
             }
             awaitState(15_000) { it.outputText.contains("1b5b3c3635") }
             captureScreenshot("shot-mouse-wheel-down.png")
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun terminalMouseClickGesturesReachRemoteApplication() {
+        val workspace = "android-emulator-click-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            hideIme()
+            startRemoteMouseReporter()
+            awaitState(15_000) { it.mouseWheel }
+
+            val terminal = composeRule.onNodeWithTag("terminal-view")
+            val bounds = terminal.fetchSemanticsNode().boundsInRoot
+            val localX = bounds.width * 0.25f
+            val localY = bounds.height * 0.50f
+            val x = bounds.left + localX
+            val y = bounds.top + localY
+            val session = viewModel.state.value.selectedTab
+                ?: throw AssertionError("no selected terminal")
+            val dimensions = viewModel.terminalFor(session)?.dimensions
+                ?: throw AssertionError("no terminal dimensions")
+            val column = ((x - bounds.left) * dimensions.columns / bounds.width)
+                .toInt()
+                .coerceIn(0, dimensions.columns - 1) + 1
+            val row = ((y - bounds.top) * dimensions.rows / bounds.height)
+                .toInt()
+                .coerceIn(0, dimensions.rows - 1) + 1
+            val expected = sgrMouseClickReport(column, row)
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+
+            terminal.performTouchInput { click(Offset(localX, localY)) }
+
+            val reported = Regex("(?<![0-9a-f])${Regex.escape(expected)}(?![0-9a-f])")
+            awaitState(15_000) { state -> reported.containsMatchIn(state.outputText) }
+
+            startRemoteMouseReporter()
+            awaitState(15_000) { it.mouseWheel }
+            terminal.performTouchInput {
+                down(Offset(localX, localY))
+                advanceEventTime(700)
+                up()
+            }
+            awaitState(15_000) { state -> reported.findAll(state.outputText).count() >= 2 }
+            captureScreenshot("shot-mouse-click.png")
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun vibeTouchClickOpensModePicker() {
+        val workspace = "android-emulator-vibe-${System.currentTimeMillis()}"
+        val vibeSession = "$workspace:vibe"
+        val tabs = listOf("vibe")
+        var fixture: FixtureTransport? = null
+        var workDir: String? = null
+        var vibeHome: String? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                val home = created.exec(
+                    ShellQuote.command(listOf("sh", "-c", "printf '%s' \"${'$'}HOME\"")),
+                ).requireSuccess().stdout
+                val directory = "$home/$workspace"
+                val homeDir = "${config.runtimeDir}/$workspace-vibe-home"
+                workDir = directory
+                vibeHome = homeDir
+                created.exec(
+                    ShellQuote.command(listOf("mkdir", "-p", directory, homeDir)),
+                ).requireSuccess()
+                created.exec(
+                    ShellQuote.command(listOf("sh", "-c", "command -v vibe >/dev/null 2>&1")),
+                ).requireSuccess()
+                writeRemoteFile(
+                    created,
+                    "$homeDir/config.toml",
+                    """
+                    enable_connectors = false
+                    enable_update_checks = false
+                    enable_pr_monitoring = false
+                    enable_telemetry = false
+                    """.trimIndent(),
+                )
+                created.exec(ShellQuote.command(listOf("zmx", "kill", workspace, vibeSession, "--force")))
+                createShellWorkspace(created, workspace)
+                startRemoteCommand(
+                    created,
+                    vibeSession,
+                    directory,
+                    listOf(
+                        "env",
+                        "VIBE_HOME=$homeDir",
+                        "MISTRAL_API_KEY=dummy-test-key",
+                        "VIBE_CLI_OIDC_ENABLED=0",
+                        "VIBE_ENABLE_MOUSE_CAPTURE=true",
+                        "vibe",
+                        "--trust",
+                        "--workdir",
+                        directory,
+                    ),
+                )
+                created.exec(
+                    ShellQuote.command(
+                        listOf(
+                            "zmx",
+                            "set",
+                            vibeSession,
+                            "kind=tab",
+                            "workspace=$workspace",
+                            "tab=vibe",
+                        ),
+                    ),
+                ).requireSuccess()
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 2) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy && it.tabs.size == 2 }
+            clickTab("vibe")
+            awaitState { it.selectedTab == vibeSession && !it.busy }
+            runBlocking { awaitRemoteScreen(current, vibeSession, "accept edits", 60_000) }
+            awaitState(30_000) { it.mouseWheel }
+            composeRule.waitForIdle()
+            Thread.sleep(250)
+            composeRule.waitForIdle()
+            val screen = runBlocking { remoteScreen(current, vibeSession) }
+            val lines = screen.lines()
+            val rowIndex = lines.indexOfFirst { it.contains("accept edits") }
+            check(rowIndex >= 0) { "Vibe mode label is not visible" }
+            val column = lines[rowIndex].indexOf("accept edits") + "accept edits".length / 2 + 1
+            println("Vibe click cell=$column,${rowIndex + 1}")
+            captureScreenshot("shot-vibe-before-click.png")
+
+            clickTerminalCell(column, rowIndex + 1)
+
+            runBlocking {
+                awaitRemoteScreen(current, vibeSession, "Select Mode", 15_000)
+                awaitRemoteScreen(current, vibeSession, "auto approve", 15_000)
+            }
+            captureScreenshot("shot-vibe-touch-mode-picker.png")
+        } finally {
+            cleanupAfterTest(
+                fixture,
+                workspace,
+                tabs,
+                remotePaths = listOfNotNull(workDir, vibeHome),
+            )
+        }
+    }
+
+    @Test
+    fun terminalLongPressSelectionStillCopiesWithoutMouseMode() {
+        val workspace = "android-emulator-long-press-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        val clipboard = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSystemService(ClipboardManager::class.java)
+        try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("test", ""))
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            hideIme()
+            assertFalse(viewModel.state.value.mouseWheel)
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator")
+            typeText(
+                emulator,
+                "echo LONGPRESS_OK; for i in \$(seq 1 100); do echo LONGPRESS_\$i; done",
+            )
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(15_000) {
+                it.outputText.contains("LONGPRESS_OK") && it.outputText.contains("LONGPRESS_100")
+            }
+            val terminal = composeRule.onNodeWithTag("terminal-view")
+            val bounds = terminal.fetchSemanticsNode().boundsInRoot
+
+            terminal.performTouchInput {
+                longClick(Offset(bounds.width * 0.10f, bounds.height * 0.10f))
+            }
+
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithText("Copy", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.onNodeWithText("Copy").performClick()
+            composeRule.waitUntil(10_000) {
+                !clipboard.primaryClip?.getItemAt(0)?.coerceToText(
+                    InstrumentationRegistry.getInstrumentation().targetContext,
+                )?.toString().isNullOrEmpty()
+            }
+            val copied = clipboard.primaryClip?.getItemAt(0)?.coerceToText(
+                InstrumentationRegistry.getInstrumentation().targetContext,
+            )?.toString()
+            assertFalse(copied.isNullOrEmpty())
+            captureScreenshot("shot-long-press-copy.png")
         } finally {
             cleanupAfterTest(fixture, workspace, emptyList())
         }
@@ -1603,6 +2132,7 @@ class DenEmulatorAcceptanceTest {
 
             composeRule.onNodeWithContentDescription("Tab overview").performClick()
             composeRule.onNodeWithText("Tabs").assertIsDisplayed()
+            awaitImeHidden()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             composeRule.waitUntil(10_000) {
                 composeRule.onAllNodesWithText("Tabs", useUnmergedTree = true)
@@ -2037,9 +2567,15 @@ class DenEmulatorAcceptanceTest {
 
     private fun assertVisibleText(text: String) {
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(text, useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
+        val node = composeRule.onNodeWithText(text, useUnmergedTree = true)
+        try {
+            node.performScrollTo()
+        } catch (error: AssertionError) {
+            if (!error.message.orEmpty().contains("no parent layout with a Scroll SemanticsAction")) {
+                throw error
+            }
+        }
+        node.assertIsDisplayed()
     }
 
     private fun rootBackgroundLuminance(): Double {
@@ -2080,11 +2616,84 @@ class DenEmulatorAcceptanceTest {
         }
     }
 
+    private suspend fun writeRemoteFile(
+        transport: FixtureTransport,
+        path: String,
+        content: String,
+    ) {
+        val command = "cat > ${ShellQuote.quote(path)}"
+        transport.exec(
+            ShellQuote.command(listOf("sh", "-c", command)),
+            content.encodeToByteArray(),
+        ).requireSuccess()
+    }
+
+    private suspend fun startRemoteCommand(
+        transport: FixtureTransport,
+        session: String,
+        cwd: String,
+        command: List<String>,
+    ) {
+        val script = "cd ${ShellQuote.quote(cwd)} && exec ${ShellQuote.command(command)}"
+        transport.exec(
+            ShellQuote.command(listOf("zmx", "run", session, "-d", "sh", "-c", script)),
+        ).requireSuccess()
+    }
+
+    private suspend fun remoteScreen(transport: FixtureTransport, session: String): String {
+        return transport.exec(
+            ShellQuote.command(listOf("zmx", "history", session, "--screen")),
+        ).requireSuccess().stdout
+    }
+
+    private suspend fun awaitRemoteScreen(
+        transport: FixtureTransport,
+        session: String,
+        text: String,
+        timeoutMs: Long = 30_000,
+    ): String {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var lastScreen = ""
+        while (true) {
+            val result = transport.exec(
+                ShellQuote.command(listOf("zmx", "history", session, "--screen")),
+            )
+            if (result.exitCode == 0) {
+                lastScreen = result.stdout
+                if (lastScreen.contains(text)) {
+                    return lastScreen
+                }
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError(
+                    "timed out after ${timeoutMs}ms waiting for $text in $session: $lastScreen",
+                )
+            }
+            delay(100)
+        }
+    }
+
+    private fun clickTerminalCell(column: Int, row: Int) {
+        val session = viewModel.state.value.selectedTab
+            ?: throw AssertionError("no selected terminal")
+        val dimensions = viewModel.terminalFor(session)?.dimensions
+            ?: throw AssertionError("no terminal dimensions")
+        require(column in 1..dimensions.columns && row in 1..dimensions.rows) {
+            "cell $column,$row is outside ${dimensions.columns}x${dimensions.rows}"
+        }
+        val terminal = composeRule.onNodeWithTag("terminal-view")
+        val bounds = terminal.fetchSemanticsNode().boundsInRoot
+        val x = (column - 0.5f) * bounds.width / dimensions.columns
+        val y = (row - 0.5f) * bounds.height / dimensions.rows
+        terminal.performTouchInput { click(Offset(x, y)) }
+    }
+
     private fun cleanupAfterTest(
         fixture: FixtureTransport?,
         workspace: String,
         tabs: List<String>,
         additionalWorkspace: String? = null,
+        remotePaths: List<String> = emptyList(),
     ) {
         try {
             viewModel.detach()
@@ -2100,6 +2709,13 @@ class DenEmulatorAcceptanceTest {
                 if (additionalWorkspace != null) {
                     try {
                         cleanupWorkspace(fixture, additionalWorkspace, emptyList())
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (remotePaths.isNotEmpty()) {
+                    try {
+                        fixture.exec(ShellQuote.command(listOf("chmod", "-R", "u+w") + remotePaths))
+                        fixture.exec(ShellQuote.command(listOf("rm", "-r", "-f", "--") + remotePaths))
                     } catch (_: Throwable) {
                     }
                 }
@@ -2285,11 +2901,15 @@ private class EmuConfig(
 private class FixtureTransport(
     private val delegate: CbsshWorkspaceTransport,
     private val prefix: String,
-) : WorkspaceTransport {
+) : StdinWorkspaceTransport {
     override val supportsModeHistory: Boolean
         get() = delegate.supportsModeHistory
     override suspend fun exec(command: String): CommandResult {
         return delegate.exec(prefix + command)
+    }
+
+    override suspend fun exec(command: String, stdin: ByteArray): CommandResult {
+        return delegate.exec(prefix + command, stdin)
     }
 
     override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {

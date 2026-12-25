@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
+import de.pandale.den.android.ui.AndroidClipboardPort
 import de.pandale.den.android.ui.ConnectFormResult
 import de.pandale.den.android.ui.ConnectFormValidator
 import de.pandale.den.android.ui.DenAppTheme
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
             knownHostStore = SharedPreferencesKnownHostStore(applicationContext),
             themeStore = SharedPreferencesThemeStore(applicationContext),
             reconnectStore = reconnectStore,
+            clipboardPort = AndroidClipboardPort(applicationContext),
         )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }

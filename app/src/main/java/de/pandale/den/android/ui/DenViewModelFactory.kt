@@ -9,6 +9,7 @@ class DenViewModelFactory(
     private val knownHostStore: KnownHostStore,
     private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
+    private val clipboardPort: ClipboardPort = ClipboardPort.NO_OP,
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return modelClass.cast(
@@ -17,6 +18,7 @@ class DenViewModelFactory(
                 knownHostStore = knownHostStore,
                 themeStore = themeStore,
                 reconnectStore = reconnectStore,
+                clipboardPort = clipboardPort,
             ),
         )!!
     }

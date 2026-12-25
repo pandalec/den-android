@@ -20,6 +20,7 @@ class DenListJsonTest {
                 "pid": 1234,
                 "display": "den",
                 "workspace": "abcd1234-den",
+                "cwd": "file://den-d/work/den",
                 "screen_alive": true,
                 "future_field": "ignored"
               },
@@ -43,10 +44,34 @@ class DenListJsonTest {
                 workspace = "abcd1234-den",
                 created = 1,
                 pid = 1234,
+                cwd = "file://den-d/work/den",
             ),
             rows[0],
         )
         assertEquals(0, rows[1].pid)
+    }
+
+    @Test
+    fun localDirectoryAcceptsOnlyLocalAbsoluteCwdUris() {
+        assertEquals("/work/den", DenListJson.localDirectory("file://den-d/work/den", "den-d"))
+        assertEquals("/work/den", DenListJson.localDirectory("file:///work/den", "den-d"))
+        assertEquals("/work/den", DenListJson.localDirectory("/work/den", "den-d"))
+        assertEquals(
+            "/work/My Projects",
+            DenListJson.localDirectory("file://den-d/work/My Projects", "den-d"),
+        )
+
+        val rejected = listOf(
+            null,
+            "",
+            "relative/path",
+            "file://other-host/work/den",
+            "file://den-d",
+            "https://den-d/work/den",
+        )
+        for (cwd in rejected) {
+            assertEquals("cwd=$cwd", null, DenListJson.localDirectory(cwd, "den-d"))
+        }
     }
 
     @Test

@@ -20,6 +20,11 @@ internal fun sgrWheelReport(column: Int, row: Int, up: Boolean): ByteArray {
     return "\u001b[<$button;$column;${row}M".encodeToByteArray()
 }
 
+internal fun sgrMouseClickReport(column: Int, row: Int): ByteArray {
+    require(column > 0 && row > 0)
+    return "\u001b[<0;$column;${row}M\u001b[<0;$column;${row}m".encodeToByteArray()
+}
+
 internal class WheelStepAccumulator(rowHeight: Float) {
     private val rowHeight = rowHeight.also { require(it > 0f) }
     private var pending = 0f
@@ -37,9 +42,11 @@ internal fun Modifier.terminalMouseWheel(
     terminal: TerminalEmulator,
     enabled: Boolean,
     onWheel: (column: Int, row: Int, up: Boolean) -> Unit,
+    onClick: ((column: Int, row: Int) -> Unit)? = null,
 ): Modifier {
     if (!enabled) return this
     val currentOnWheel by rememberUpdatedState(onWheel)
+    val currentOnClick by rememberUpdatedState(onClick)
     val viewConfiguration = LocalViewConfiguration.current
     return pointerInput(terminal, enabled) {
         val touchSlopSquared = viewConfiguration.touchSlop * viewConfiguration.touchSlop
@@ -54,6 +61,17 @@ internal fun Modifier.terminalMouseWheel(
             var column = 1
             var row = 1
             var accumulator: WheelStepAccumulator? = null
+            val dimensions = terminal.dimensions
+            val cellValid = dimensions.columns > 0 && dimensions.rows > 0 &&
+                size.width > 0 && size.height > 0
+            if (cellValid) {
+                column = (down.position.x * dimensions.columns / size.width)
+                    .toInt()
+                    .coerceIn(0, dimensions.columns - 1) + 1
+                row = (down.position.y * dimensions.rows / size.height)
+                    .toInt()
+                    .coerceIn(0, dimensions.rows - 1) + 1
+            }
 
             fun emit(steps: Int) {
                 repeat(abs(steps)) {
@@ -73,24 +91,14 @@ internal fun Modifier.terminalMouseWheel(
                     ?: return@awaitEachGesture
                 val delta = change.positionChange()
                 if (!dragging) {
-                    if (change.uptimeMillis - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis) {
-                        return@awaitEachGesture
-                    }
                     pan += delta
                     if (pan.getDistanceSquared() > touchSlopSquared) {
                         if (abs(pan.y) <= abs(pan.x)) {
                             return@awaitEachGesture
                         }
-                        val dimensions = terminal.dimensions
-                        if (dimensions.columns <= 0 || dimensions.rows <= 0 || size.width <= 0 || size.height <= 0) {
+                        if (!cellValid) {
                             return@awaitEachGesture
                         }
-                        column = (down.position.x * dimensions.columns / size.width)
-                            .toInt()
-                            .coerceIn(0, dimensions.columns - 1) + 1
-                        row = (down.position.y * dimensions.rows / size.height)
-                            .toInt()
-                            .coerceIn(0, dimensions.rows - 1) + 1
                         accumulator = WheelStepAccumulator(size.height.toFloat() / dimensions.rows)
                         dragging = true
                         emit(accumulator.advance(pan.y))
@@ -100,6 +108,15 @@ internal fun Modifier.terminalMouseWheel(
                 }
                 if (dragging) {
                     event.changes.forEach { it.consume() }
+                }
+                if (!dragging && cellValid && pan.getDistanceSquared() <= touchSlopSquared &&
+                    event.changes.any { it.id == pointerId && !it.pressed }
+                ) {
+                    val click = currentOnClick
+                    if (click != null) {
+                        click(column, row)
+                        event.changes.forEach { it.consume() }
+                    }
                 }
             } while (event.changes.any { it.pressed })
         }

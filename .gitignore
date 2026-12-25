@@ -12,3 +12,5 @@ captures/
 *.p12
 *.pfx
 .DS_Store
+/dist/
+/scripts/__pycache__/

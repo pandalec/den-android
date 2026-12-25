@@ -65,6 +65,9 @@ class ReconnectLaunchController(
                 onInvalid()
                 return@launch
             }
+            if (!request.restoreOnLaunch) {
+                return@launch
+            }
             restore(request)
         }
     }

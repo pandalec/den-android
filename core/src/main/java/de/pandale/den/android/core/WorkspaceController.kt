@@ -18,6 +18,7 @@ private const val LEGACY_CLEANUP_TIMEOUT_MS = 5_000L
 private const val CREATE_WORKSPACE_TIMEOUT_MS = 10_000L
 private const val PICKER_HANDOFF_TIMEOUT_MS = 12_000L
 private const val PICKER_READY_TIMEOUT_MS = 10_000L
+private const val ENSURE_TAB_TIMEOUT_MS = 5_000L
 
 data class CommandResult(
     val command: String,
@@ -71,11 +72,13 @@ class WorkspaceController(
     private val pickerHandoffTimeoutMs: Long = PICKER_HANDOFF_TIMEOUT_MS,
     private val cleanupTimeoutMs: Long = LEGACY_CLEANUP_TIMEOUT_MS,
     private val pickerReadyTimeoutMs: Long = PICKER_READY_TIMEOUT_MS,
+    private val ensureTabTimeoutMs: Long = ENSURE_TAB_TIMEOUT_MS,
 ) {
     init {
         require(pickerHandoffTimeoutMs > 0)
         require(cleanupTimeoutMs > 0)
         require(pickerReadyTimeoutMs > 0)
+        require(ensureTabTimeoutMs > 0)
     }
 
     private val mutex = Mutex()
@@ -279,17 +282,31 @@ class WorkspaceController(
         val previousState = stateLocked()
         val route = checkNotNull(currentRoute)
         val snapshot = readSnapshot(requireAttachReady = true)
-        val fresh = AttachPlan.forWorkspace(snapshot.rows, snapshot.zmxNames, workspace)
-        val freshIdentities = fresh.legs.associateBy { it.name }
-        for (identity in previous.legs) {
-            require(freshIdentities[identity.name] == identity) { "workspace identity changed" }
+        var fresh = AttachPlan.forWorkspace(snapshot.rows, snapshot.zmxNames, workspace)
+        verifyPreviousLegs(previous, fresh)
+        val pending = fresh.legs.none { it.name == session }
+        if (pending) {
+            require(session != workspace && ClientRequestParser.isMemberName(session, workspace)) {
+                "unknown workspace leg"
+            }
         }
-        require(freshIdentities.containsKey(session)) { "unknown workspace leg" }
-        val previousNames = previous.legs.mapTo(HashSet()) { it.name }
-        val missing = fresh.legs.filter { it.name !in previousNames }
         val addedLegs = mutableListOf<AttachLeg>()
         val attemptedNew = mutableListOf<SessionIdentity>()
         try {
+            if (pending) {
+                val placeholder = SessionIdentity(session, 1, 1)
+                attemptedNew += placeholder
+                val leg = transport.attachSession(DenCommand.attachSession(session, route), placeholder)
+                addedLegs += leg
+                val resolved = awaitPendingTab(workspace, session, previous)
+                fresh = resolved.first
+                addedLegs[addedLegs.lastIndex] =
+                    identifiedLeg(leg, resolved.second, readModeHistory(transport, resolved.second))
+            }
+            val previousNames = previous.legs.mapTo(HashSet()) { it.name }
+            val missing = fresh.legs.filter { identity ->
+                identity.name !in previousNames && addedLegs.none { added -> added.identity.name == identity.name }
+            }
             for (identity in missing) {
                 attemptedNew += identity
                 transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
@@ -320,6 +337,48 @@ class WorkspaceController(
         currentPlan = fresh
         currentSelection = fresh.selected(session)
         stateLocked()
+    }
+
+    private fun verifyPreviousLegs(previous: WorkspaceAttach, fresh: WorkspaceAttach) {
+        val freshIdentities = fresh.legs.associateBy { it.name }
+        for (identity in previous.legs) {
+            require(freshIdentities[identity.name] == identity) { "workspace identity changed" }
+        }
+    }
+
+    private suspend fun awaitPendingTab(
+        workspace: String,
+        session: String,
+        previous: WorkspaceAttach,
+    ): Pair<WorkspaceAttach, SessionIdentity> {
+        val deadline = System.nanoTime() + ensureTabTimeoutMs * 1_000_000L
+        var lastError: Exception? = null
+        while (true) {
+            val fresh = try {
+                val snapshot = readSnapshot(requireAttachReady = true)
+                AttachPlan.forWorkspace(snapshot.rows, snapshot.zmxNames, workspace)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                lastError = error
+                null
+            }
+            if (fresh != null) {
+                // Publication uses this snapshot, so previous legs must still match it, not only the first one.
+                verifyPreviousLegs(previous, fresh)
+                val identity = fresh.legs.firstOrNull { it.name == session }
+                if (identity != null) {
+                    return fresh to identity
+                }
+                lastError = IllegalStateException("pending tab is not listed yet: $session")
+            }
+            if (System.nanoTime() >= deadline) {
+                val failure = IllegalArgumentException("pending tab did not appear after attach: $session")
+                lastError?.let { failure.addSuppressed(it) }
+                throw failure
+            }
+            delay(50)
+        }
     }
 
     suspend fun openWorkspaceFromPicker(

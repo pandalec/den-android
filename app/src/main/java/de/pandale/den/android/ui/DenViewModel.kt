@@ -65,6 +65,14 @@ private sealed interface TerminalEvent {
         val up: Boolean,
     ) : TerminalEvent
 
+    data class MouseClick(
+        override val session: DenClientSession,
+        override val routePath: String,
+        override val sessionName: String,
+        val column: Int,
+        val row: Int,
+    ) : TerminalEvent
+
     data class Resize(
         override val session: DenClientSession,
         override val routePath: String,
@@ -108,6 +116,7 @@ class DenViewModel internal constructor(
     private val knownHostStore: KnownHostStore = InMemoryKnownHostStore(),
     private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
+    private val clipboardPort: ClipboardPort = ClipboardPort.NO_OP,
     private val terminalEventGate: suspend () -> Unit = {},
     private val attachPublicationGate: suspend () -> Unit = {},
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
@@ -129,6 +138,7 @@ class DenViewModel internal constructor(
         ::onTerminalKeyboardInput,
         ::onTerminalResize,
         { mutableState.value.resolvedTerminalTheme },
+        ::onTerminalClipboardCopy,
     )
     private val mutableState = MutableStateFlow(DenUiState())
 
@@ -268,7 +278,14 @@ class DenViewModel internal constructor(
                 if (isStale()) {
                     return
                 }
-                mutableState.update { it.copy(clipboardMime = mime) }
+                try {
+                    clipboardPort.copyImage(mime, data)
+                    mutableState.update { it.copy(clipboardMime = mime, errorText = null) }
+                } catch (error: Exception) {
+                    mutableState.update {
+                        it.copy(errorText = "Clipboard copy failed: ${error.describe()}")
+                    }
+                }
             }
 
             override fun onCloseRequested(workspace: String) {
@@ -292,7 +309,12 @@ class DenViewModel internal constructor(
                     return
                 }
                 val detail = error?.message ?: error?.javaClass?.simpleName ?: "no detail"
-                mutableState.update { it.copy(errorText = "Route ${route.path} closed: $detail") }
+                val routeFailure = "Route ${route.path} closed: $detail"
+                mutableState.update { current ->
+                    val message = listOfNotNull(current.errorText, routeFailure)
+                        .joinToString("; ")
+                    current.copy(errorText = message)
+                }
             }
 
             override fun onLegClosed(session: String, error: Throwable) {
@@ -460,25 +482,53 @@ class DenViewModel internal constructor(
         if (cleared || current.busy || current.page == DenPage.SETTINGS) {
             return
         }
-        mutableState.update { it.copy(page = DenPage.SETTINGS, settingsError = null) }
+        launchOperation {
+            val failure = setReconnectRestoreOnLaunch(false)
+            mutableState.update {
+                it.copy(
+                    page = DenPage.SETTINGS,
+                    settingsError = failure?.let { error -> "Could not update auto reconnect: $error" },
+                )
+            }
+        }
     }
 
     fun closeSettings() {
         if (cleared || mutableState.value.page != DenPage.SETTINGS) {
             return
         }
+        val current = mutableState.value
         val returnPage = synchronized(lifecycleLock) {
             when {
                 session == null -> DenPage.CONNECT
-                currentRoutePath != null && mutableState.value.workspace != null -> DenPage.ATTACHED
+                currentRoutePath != null && current.workspace != null -> DenPage.ATTACHED
                 else -> DenPage.WORKSPACES
             }
         }
-        mutableState.update { current ->
-            if (current.page == DenPage.SETTINGS) {
-                current.copy(page = returnPage, settingsError = null)
+        launchOperation {
+            val failure = if (returnPage == DenPage.ATTACHED) {
+                val workspace = current.workspace
+                val selected = current.selectedTab
+                if (workspace != null && selected != null) {
+                    saveReconnectStore(workspace, selected)
+                } else {
+                    setReconnectRestoreOnLaunch(false)
+                }
             } else {
-                current
+                setReconnectRestoreOnLaunch(false)
+            }
+            if (failure != null) {
+                mutableState.update {
+                    it.copy(settingsError = "Could not update auto reconnect: $failure")
+                }
+                return@launchOperation
+            }
+            mutableState.update { state ->
+                if (state.page == DenPage.SETTINGS) {
+                    state.copy(page = returnPage, settingsError = null)
+                } else {
+                    state
+                }
             }
         }
     }
@@ -519,6 +569,17 @@ class DenViewModel internal constructor(
         val (current, routePath) = terminalEventTarget() ?: return
         terminalEvents.send(
             TerminalEvent.MouseWheel(current, routePath, sessionName, column, row, up),
+        )
+    }
+
+    fun dispatchMouseClick(column: Int, row: Int) {
+        val sessionName = mutableState.value.selectedTab ?: return
+        if (!mouseModes.enabled(sessionName)) {
+            return
+        }
+        val (current, routePath) = terminalEventTarget() ?: return
+        terminalEvents.send(
+            TerminalEvent.MouseClick(current, routePath, sessionName, column, row),
         )
     }
 
@@ -568,6 +629,48 @@ class DenViewModel internal constructor(
         }
     }
 
+    fun pasteTerminalClipboard(sessionName: String?) {
+        if (sessionName == null) {
+            return
+        }
+        launchOperation {
+            if (cleared || mutableState.value.page != DenPage.ATTACHED ||
+                mutableState.value.selectedTab != sessionName
+            ) {
+                return@launchOperation
+            }
+            val content = try {
+                clipboardPort.read()
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
+                }
+                return@launchOperation
+            }
+            when (content) {
+                is ClipboardContent.Text -> pasteTerminalInput(sessionName, content.text)
+                is ClipboardContent.Image -> {
+                    val current = session
+                    if (current == null) {
+                        mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
+                    } else {
+                        try {
+                            current.putClipboard(content.mime, content.data)
+                            mutableState.update { it.copy(errorText = null) }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            mutableState.update {
+                                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
+                            }
+                        }
+                    }
+                }
+                null -> Unit
+            }
+        }
+    }
+
     fun connect() {
         if (cleared || session != null || pendingHostKey != null) {
             return
@@ -593,19 +696,37 @@ class DenViewModel internal constructor(
                 }
                 return@launchOperation
             }
-            if (request != null) {
-                performConnect(request.config, restore = request)
+            if (request?.restoreOnLaunch == true) {
+                restoreReconnectLoaded(request)
             }
         }
     }
 
     fun restoreReconnect(request: ReconnectRequest) {
-        if (!canRestoreReconnect()) {
+        if (!request.restoreOnLaunch || !canRestoreReconnect()) {
             return
         }
         launchOperation {
+            val failure = setReconnectRestoreOnLaunch(false)
+            if (failure != null) {
+                mutableState.update {
+                    it.copy(connectError = "Could not update auto reconnect: $failure")
+                }
+                return@launchOperation
+            }
             performConnect(request.config, restore = request)
         }
+    }
+
+    private suspend fun restoreReconnectLoaded(request: ReconnectRequest) {
+        val failure = setReconnectRestoreOnLaunch(false)
+        if (failure != null) {
+            mutableState.update {
+                it.copy(connectError = "Could not update auto reconnect: $failure")
+            }
+            return
+        }
+        performConnect(request.config, restore = request)
     }
 
     fun onReconnectLoadFailure() {
@@ -925,6 +1046,70 @@ class DenViewModel internal constructor(
         }
     }
 
+    fun refreshTools() {
+        val current = session ?: return
+        if (cleared || mutableState.value.busy || mutableState.value.page != DenPage.ATTACHED) {
+            return
+        }
+        launchOperation {
+            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
+                return@launchOperation
+            }
+            mutableState.update { it.copy(toolsLoaded = false, toolError = null) }
+            try {
+                val tools = current.listTools()
+                if (!cleared && session === current && mutableState.value.page == DenPage.ATTACHED) {
+                    mutableState.update {
+                        it.copy(tools = tools, toolsLoaded = true, toolError = null)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(toolsLoaded = false, toolError = error.describe())
+                }
+            }
+        }
+    }
+
+    fun openTool(tool: String) {
+        val current = session ?: return
+        val workspace = mutableState.value.workspace
+        val fromSession = mutableState.value.selectedTab
+        if (cleared || mutableState.value.busy || tool.isBlank() ||
+            mutableState.value.page != DenPage.ATTACHED || workspace == null || fromSession == null
+        ) {
+            return
+        }
+        launchOperation {
+            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
+                return@launchOperation
+            }
+            try {
+                val attached = current.openTool(workspace, fromSession, tool)
+                if (!cleared && session === current && mutableState.value.page == DenPage.ATTACHED) {
+                    mutableState.update { it.withAttached(attached).copy(toolError = null) }
+                    val saveFailure = saveReconnectStore(
+                        attached.plan.workspace,
+                        attached.selected.identity.name,
+                    )
+                    if (saveFailure != null) {
+                        mutableState.update {
+                            it.copy(errorText = "Could not save auto reconnect: $saveFailure")
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(errorText = "Could not open $tool: ${error.describe()}")
+                }
+            }
+        }
+    }
+
     fun selectTab(sessionName: String) {
         val current = session ?: return
         if (mutableState.value.selectedTab == sessionName) {
@@ -1104,10 +1289,11 @@ class DenViewModel internal constructor(
             }
             try {
                 val workspaces = current.listWorkspaces()
-                val clearFailure = if (picker) {
+                val restoreFailure = if (picker) {
                     clearReconnectStore()?.let { failure -> "Could not clear auto reconnect: $failure" }
                 } else {
-                    null
+                    setReconnectRestoreOnLaunch(false)
+                        ?.let { failure -> "Could not update auto reconnect: $failure" }
                 }
                 buffers.clear()
                 clearTerminals()
@@ -1115,7 +1301,7 @@ class DenViewModel internal constructor(
                     it.copy(
                         page = DenPage.WORKSPACES,
                         workspaces = workspaces.toRows(),
-                        listError = listOfNotNull(releaseFailure, clearFailure)
+                        listError = listOfNotNull(releaseFailure, restoreFailure)
                             .joinToString("; ").ifEmpty { null },
                         workspace = null,
                         attachedCount = 0,
@@ -1125,6 +1311,9 @@ class DenViewModel internal constructor(
                         notifyText = null,
                         errorText = null,
                         clipboardMime = null,
+                        tools = emptyList(),
+                        toolsLoaded = false,
+                        toolError = null,
                         closeRequestedWorkspace = null,
                         outputText = "",
                     )
@@ -1191,6 +1380,9 @@ class DenViewModel internal constructor(
                 notifyText = null,
                 errorText = null,
                 clipboardMime = null,
+                tools = emptyList(),
+                toolsLoaded = false,
+                toolError = null,
                 closeRequestedWorkspace = if (failure == null) closeRequestedWorkspace else null,
                 connectError = listOfNotNull(
                     failure?.let { "Detach failed: $it" },
@@ -1206,6 +1398,22 @@ class DenViewModel internal constructor(
         mouseModes.clear()
         terminals.clear()
         mutableState.update { it.copy(mouseWheel = false) }
+    }
+
+    private fun onTerminalClipboardCopy(sessionName: String, text: String) {
+        if (cleared || mutableState.value.page != DenPage.ATTACHED ||
+            mutableState.value.selectedTab != sessionName
+        ) {
+            return
+        }
+        try {
+            clipboardPort.copyText(text)
+            mutableState.update { it.copy(clipboardMime = "text/plain", errorText = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Clipboard copy failed: ${error.describe()}")
+            }
+        }
     }
 
     private fun onTerminalKeyboardInput(sessionName: String, data: ByteArray) {
@@ -1235,6 +1443,7 @@ class DenViewModel internal constructor(
         val operation = when (event) {
             is TerminalEvent.Input -> "input"
             is TerminalEvent.MouseWheel -> "input"
+            is TerminalEvent.MouseClick -> "input"
             is TerminalEvent.Resize -> "resize"
         }
         try {
@@ -1245,6 +1454,14 @@ class DenViewModel internal constructor(
                         current.writeInput(
                             event.sessionName,
                             sgrWheelReport(event.column, event.row, event.up),
+                        )
+                    }
+                }
+                is TerminalEvent.MouseClick -> {
+                    if (mouseModes.enabled(event.sessionName)) {
+                        current.writeInput(
+                            event.sessionName,
+                            sgrMouseClickReport(event.column, event.row),
                         )
                     }
                 }
@@ -1273,6 +1490,18 @@ class DenViewModel internal constructor(
         val config = retainedConfig ?: return "No SSH configuration is available"
         return try {
             reconnectStore.save(ReconnectRequest(workspace, selectedTab, config))
+            null
+        } catch (error: Exception) {
+            error.describe()
+        }
+    }
+
+    private fun setReconnectRestoreOnLaunch(enabled: Boolean): String? {
+        return try {
+            val request = reconnectStore.load() ?: return null
+            if (request.restoreOnLaunch != enabled) {
+                reconnectStore.save(request.copy(restoreOnLaunch = enabled))
+            }
             null
         } catch (error: Exception) {
             error.describe()

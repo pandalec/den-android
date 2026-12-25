@@ -5,6 +5,33 @@ object DenCommand {
 
     fun ping(): String = ShellQuote.command(listOf("den", "ping", "--json"))
 
+    fun clipboard(mime: String): String {
+        require(ClientRequestParser.isImageType(mime)) { "Unsupported clipboard image type" }
+        return ShellQuote.command(listOf("den", "clipboard", mime))
+    }
+
+    fun tools(): String = ShellQuote.command(listOf("den", "tools", "--json"))
+
+    fun hostname(): String = ShellQuote.command(listOf("hostname"))
+
+    fun toolTab(tool: String, directory: String, workspace: String, fromSession: String): String {
+        require(tool.isNotBlank() && tool.none { it.isISOControl() }) { "Invalid tool name" }
+        require(directory.startsWith('/')) { "Tool directory must be absolute" }
+        SessionName.requireValid(workspace)
+        SessionName.requireValid(fromSession)
+        return ShellQuote.command(
+            listOf(
+                "env",
+                "DEN_SESSION=$fromSession",
+                "DEN_WORKSPACE=$workspace",
+                "den",
+                "tab",
+                tool,
+                directory,
+            ),
+        )
+    }
+
     fun zmxList(): String = ShellQuote.command(listOf("zmx", "list", "--short"))
 
     fun zmxHistory(session: String): String {

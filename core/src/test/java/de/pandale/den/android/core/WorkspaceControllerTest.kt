@@ -73,6 +73,8 @@ private class FakeTransport(
     val execCommands = mutableListOf<String>()
     val attachCommands = mutableListOf<String>()
     val attachIdentities = mutableListOf<SessionIdentity>()
+    val attachSessionCommands = mutableListOf<String>()
+    val attachSessionIdentities = mutableListOf<SessionIdentity>()
     val legs = mutableListOf<FakeLeg>()
     val attachFailures = mutableMapOf<String, MutableList<Throwable>>()
     var failAttach: String? = null
@@ -82,10 +84,12 @@ private class FakeTransport(
     var closeCount = 0
     override var supportsModeHistory: Boolean = false
     var modeHistory: String = ""
+    var onList: (() -> Unit)? = null
 
     override suspend fun exec(command: String): CommandResult {
         events += "exec:$command"
         execCommands += command
+        if (command == DenCommand.list()) onList?.invoke()
         if (command == hangExec) awaitCancellation()
         if (command == timeoutExec) withTimeout(10) { awaitCancellation() }
         if (command == failExec) throw IOException("exec failure")
@@ -108,16 +112,30 @@ private class FakeTransport(
         return FakeLeg(identity, events).also { legs += it }
     }
 
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg {
+        events += "attach-session:${identity.name}"
+        attachSessionCommands += command
+        attachSessionIdentities += identity
+        if (identity.name == failAttach) throw IOException("attach failure")
+        val failures = attachFailures[identity.name]
+        if (!failures.isNullOrEmpty()) throw failures.removeAt(0)
+        return FakeLeg(identity, events).also { legs += it }
+    }
+
     override suspend fun close() {
         closeCount += 1
         events += "transport-close"
     }
 }
 
+private fun addTabRow(transport: FakeTransport, identity: SessionIdentity) {
+    val row = """{"name":"${identity.name}","kind":"tab","display":"${identity.name.substringAfter(':')}","workspace":"${identity.name.substringBefore(':')}","created":${identity.created},"pid":${identity.pid}}"""
+    transport.rowsText = transport.rowsText.trimEnd().dropLast(1) + ",\n  $row\n]"
+    transport.zmxText = transport.zmxText + identity.name + "\n"
+}
+
 private fun addLateTab(transport: FakeTransport) {
-    val row = """{"name":"workspace-one:late","kind":"tab","display":"late","workspace":"workspace-one","created":44,"pid":1400}"""
-    transport.rowsText = ROWS.trimEnd().dropLast(1) + ",\n  $row\n]"
-    transport.zmxText = ZMX + LATE.name + "\n"
+    addTabRow(transport, LATE)
 }
 
 class WorkspaceControllerTest {
@@ -626,12 +644,13 @@ class WorkspaceControllerTest {
         transport.rowsText = ROWS
         transport.zmxText = ZMX
         val missing = assertThrows(IllegalArgumentException::class.java) {
-            runBlocking { controller.ensureTab(WORKSPACE, LATE.name) }
+            runBlocking { controller.ensureTab(WORKSPACE, TAB_TWO.name) }
         }
 
         assertTrue(missing.message.orEmpty().contains("unknown workspace leg"))
         assertEquals(3, controller.state()?.attachedCount)
         assertEquals(3, transport.attachIdentities.size)
+        assertTrue(transport.attachSessionCommands.isEmpty())
         assertEquals(0, transport.closeCount)
     }
 
@@ -663,6 +682,186 @@ class WorkspaceControllerTest {
         controller.detach()
 
         assertEquals(1, transport.execCommands.count { it == DenCommand.detachViewer(LATE.name, ROUTE) })
+    }
+
+    @Test
+    fun ensureTabPendingCreationUsesAttachSessionAndWaitsForRealIdentity() = runBlocking {
+        val transport = FakeTransport()
+        transport.supportsModeHistory = true
+        transport.modeHistory = "\u001b[?1002h"
+        val controller = WorkspaceController(transport, ensureTabTimeoutMs = 5_000)
+        controller.takeover(WORKSPACE, ROUTE)
+        val pending = SessionIdentity("workspace-one:pending", 45, 1500)
+        var lists = 0
+        transport.onList = {
+            lists += 1
+            if (lists == 3) addTabRow(transport, pending)
+        }
+        transport.events.clear()
+        transport.execCommands.clear()
+        transport.attachCommands.clear()
+        transport.attachIdentities.clear()
+
+        val state = controller.ensureTab(WORKSPACE, pending.name)
+
+        assertEquals(pending, state.selected.identity)
+        assertEquals(4, state.attachedCount)
+        assertEquals(listOf(ROOT, ALPHA, EDITOR, pending), state.plan.legs)
+        assertEquals(listOf(SessionIdentity(pending.name, 1, 1)), transport.attachSessionIdentities)
+        assertEquals(listOf(DenCommand.attachSession(pending.name, ROUTE)), transport.attachSessionCommands)
+        assertTrue(transport.attachCommands.isEmpty())
+        assertTrue(transport.attachIdentities.isEmpty())
+        assertEquals(3, lists)
+        assertEquals(3, transport.execCommands.count { it == DenCommand.list() })
+        val leg = state.legs.single { it.identity == pending }
+        assertTrue(leg.modeHistory.contentEquals(transport.modeHistory.encodeToByteArray()))
+        assertTrue(transport.legs.all { !it.closed })
+        assertEquals(0, transport.execCommands.count { it == DenCommand.claim(WORKSPACE) })
+        assertEquals(0, transport.closeCount)
+    }
+
+    @Test
+    fun ensureTabPendingCreationWithConcurrentLateTabAttachesBoth() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport, ensureTabTimeoutMs = 5_000)
+        controller.takeover(WORKSPACE, ROUTE)
+        val pending = SessionIdentity("workspace-one:pending", 45, 1500)
+        val lateTwo = SessionIdentity("workspace-one:late-two", 46, 1600)
+        var lists = 0
+        transport.onList = {
+            lists += 1
+            if (lists == 3) {
+                addTabRow(transport, pending)
+                addTabRow(transport, lateTwo)
+            }
+        }
+        transport.events.clear()
+        transport.execCommands.clear()
+        transport.attachCommands.clear()
+        transport.attachIdentities.clear()
+
+        val state = controller.ensureTab(WORKSPACE, pending.name)
+
+        assertEquals(pending, state.selected.identity)
+        assertEquals(5, state.attachedCount)
+        assertEquals(listOf(ROOT, ALPHA, EDITOR, lateTwo, pending), state.plan.legs)
+        assertEquals(listOf(SessionIdentity(pending.name, 1, 1)), transport.attachSessionIdentities)
+        assertEquals(listOf(lateTwo), transport.attachIdentities)
+        assertEquals(listOf(DenCommand.attachExisting(lateTwo, ROUTE)), transport.attachCommands)
+        assertTrue(transport.legs.all { !it.closed })
+        assertEquals(0, transport.closeCount)
+    }
+
+    @Test
+    fun ensureTabPendingCreationTimeoutCleansUpAndPreservesOldAttachment() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport, ensureTabTimeoutMs = 100)
+        controller.takeover(WORKSPACE, ROUTE)
+        val pending = SessionIdentity("workspace-one:pending", 45, 1500)
+        transport.events.clear()
+        transport.execCommands.clear()
+        transport.attachCommands.clear()
+        transport.attachIdentities.clear()
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { controller.ensureTab(WORKSPACE, pending.name) }
+        }
+
+        assertTrue(error.message.orEmpty().contains("pending tab did not appear after attach"))
+        assertEquals(listOf(SessionIdentity(pending.name, 1, 1)), transport.attachSessionIdentities)
+        assertEquals(listOf(DenCommand.attachSession(pending.name, ROUTE)), transport.attachSessionCommands)
+        assertTrue(transport.attachCommands.isEmpty())
+        assertEquals(
+            listOf(
+                "close:${pending.name}",
+                "exec:${DenCommand.detachViewer(pending.name, ROUTE)}",
+            ),
+            transport.events.takeLast(2),
+        )
+        assertEquals(3, controller.state()?.attachedCount)
+        assertEquals(ALPHA.name, controller.state()?.selected?.identity?.name)
+        assertEquals(3, transport.legs.count { !it.closed })
+        assertEquals(1, transport.legs.count { it.closed })
+        assertEquals(0, transport.closeCount)
+    }
+
+    @Test
+    fun ensureTabPendingCreationAttachFailureCleansUp() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport, ensureTabTimeoutMs = 100)
+        controller.takeover(WORKSPACE, ROUTE)
+        val pending = SessionIdentity("workspace-one:pending", 45, 1500)
+        transport.failAttach = pending.name
+        transport.events.clear()
+        transport.attachCommands.clear()
+        transport.attachIdentities.clear()
+
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { controller.ensureTab(WORKSPACE, pending.name) }
+        }
+
+        assertEquals("attach failure", error.message)
+        assertEquals(listOf(DenCommand.attachSession(pending.name, ROUTE)), transport.attachSessionCommands)
+        assertEquals(
+            listOf("exec:${DenCommand.detachViewer(pending.name, ROUTE)}"),
+            transport.events.takeLast(1),
+        )
+        assertEquals(3, controller.state()?.attachedCount)
+        assertEquals(ALPHA.name, controller.state()?.selected?.identity?.name)
+        assertTrue(transport.legs.all { !it.closed })
+        assertEquals(0, transport.closeCount)
+    }
+
+    @Test
+    fun ensureTabAttachesAllMissingLateRealTabs() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        val lateTwo = SessionIdentity("workspace-one:late-two", 46, 1600)
+        addTabRow(transport, LATE)
+        addTabRow(transport, lateTwo)
+        transport.events.clear()
+        transport.execCommands.clear()
+        transport.attachCommands.clear()
+        transport.attachIdentities.clear()
+
+        val state = controller.ensureTab(WORKSPACE, LATE.name)
+
+        assertEquals(LATE.name, state.selected.identity.name)
+        assertEquals(5, state.attachedCount)
+        assertEquals(listOf(ROOT, ALPHA, EDITOR, LATE, lateTwo), state.plan.legs)
+        assertEquals(listOf(LATE, lateTwo), transport.attachIdentities)
+        assertEquals(
+            listOf(DenCommand.attachExisting(LATE, ROUTE), DenCommand.attachExisting(lateTwo, ROUTE)),
+            transport.attachCommands,
+        )
+        assertTrue(transport.attachSessionCommands.isEmpty())
+        assertTrue(transport.legs.take(3).all { !it.closed })
+        assertEquals(0, transport.execCommands.count { it == DenCommand.claim(WORKSPACE) })
+        assertEquals(0, transport.closeCount)
+    }
+
+    @Test
+    fun ensureTabDoesNotCreateMissingWorkspaceRoot() = runBlocking {
+        val transport = FakeTransport(
+            rowsText = ROWS.lines().filterNot { it.contains("\"kind\":\"workspace\"") }.joinToString("\n"),
+            zmxText = listOf(EDITOR.name, ALPHA.name, TAB_TWO.name).joinToString("\n", postfix = "\n"),
+        )
+        val controller = WorkspaceController(transport, ensureTabTimeoutMs = 100)
+        controller.takeover(WORKSPACE, ROUTE)
+        transport.events.clear()
+        transport.attachCommands.clear()
+        transport.attachIdentities.clear()
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { controller.ensureTab(WORKSPACE, WORKSPACE) }
+        }
+
+        assertTrue(error.message.orEmpty().contains("unknown workspace leg"))
+        assertTrue(transport.attachSessionCommands.isEmpty())
+        assertTrue(transport.attachCommands.isEmpty())
+        assertEquals(2, controller.state()?.attachedCount)
+        assertEquals(0, transport.closeCount)
     }
 
     @Test

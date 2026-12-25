@@ -11,8 +11,10 @@ import de.pandale.den.android.core.AttachLeg
 import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
+import de.pandale.den.android.core.StdinWorkspaceTransport
 import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
+import de.pandale.den.android.ui.AndroidClipboardPort
 import de.pandale.den.android.ui.DenAppTheme
 import de.pandale.den.android.ui.DenScreen
 import de.pandale.den.android.ui.DenViewModel
@@ -32,6 +34,7 @@ open class DenEmulatorTestActivity : ComponentActivity() {
                         hostKeyStore = SharedPreferencesDenHostKeyStore(applicationContext),
                         themeStore = SharedPreferencesThemeStore(applicationContext),
                         reconnectStore = SharedPreferencesReconnectStore(applicationContext),
+                        clipboardPort = AndroidClipboardPort(applicationContext),
                     ) { config ->
                         PrefixedRouteBridgeTransport(
                             CbsshWorkspaceTransport.connect(config),
@@ -113,11 +116,17 @@ open class DenEmulatorTestActivity : ComponentActivity() {
 private class PrefixedRouteBridgeTransport(
     private val delegate: RouteBridgeTransport,
     private val prefix: String,
-) : RouteBridgeTransport {
+) : RouteBridgeTransport, StdinWorkspaceTransport {
     override val supportsModeHistory: Boolean
         get() = delegate.supportsModeHistory
     override suspend fun exec(command: String): CommandResult {
         return delegate.exec(prefix + command)
+    }
+
+    override suspend fun exec(command: String, stdin: ByteArray): CommandResult {
+        val source = delegate as? StdinWorkspaceTransport
+            ?: throw IllegalStateException("SSH transport does not support clipboard input")
+        return source.exec(prefix + command, stdin)
     }
 
     override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {

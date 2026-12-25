@@ -17,6 +17,7 @@ fun interface DenTerminalFactory {
         session: String,
         onKeyboardInput: (ByteArray) -> Unit,
         onResize: (TerminalDimensions) -> Unit,
+        onClipboardCopy: (String) -> Unit,
     ): DenTerminal
 }
 
@@ -41,10 +42,12 @@ class TermlibTerminalFactory : DenTerminalFactory {
         session: String,
         onKeyboardInput: (ByteArray) -> Unit,
         onResize: (TerminalDimensions) -> Unit,
+        onClipboardCopy: (String) -> Unit,
     ): DenTerminal {
         val emulator = TerminalEmulatorFactory.create(
             onKeyboardInput = onKeyboardInput,
             onResize = onResize,
+            onClipboardCopy = onClipboardCopy,
         )
         return TermlibTerminal(emulator)
     }
@@ -60,6 +63,7 @@ class DenTerminalRegistry(
     private val onKeyboardInput: (String, ByteArray) -> Unit,
     private val onResize: (String, TerminalDimensions) -> Unit,
     private val terminalTheme: () -> TerminalTheme = { TerminalTheme.DEFAULT },
+    private val onClipboardCopy: (String, String) -> Unit = { _, _ -> },
 ) {
     private val entries = mutableMapOf<String, RegistryEntry>()
 
@@ -83,6 +87,7 @@ class DenTerminalRegistry(
                 session = session,
                 onKeyboardInput = { data -> onKeyboardInput(session, data) },
                 onResize = { dimensions -> onResize(session, dimensions) },
+                onClipboardCopy = { text -> onClipboardCopy(session, text) },
             )
             entries[session] = RegistryEntry(leg, terminal)
             val theme = terminalTheme()

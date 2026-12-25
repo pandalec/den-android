@@ -15,6 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -22,6 +23,7 @@ data class ReconnectRequest(
     val workspace: String,
     val selectedTab: String,
     val config: DenSshConfig,
+    val restoreOnLaunch: Boolean = true,
 )
 
 interface ReconnectStore {
@@ -55,6 +57,7 @@ object ReconnectCodec {
     fun encode(request: ReconnectRequest): String = buildJsonObject {
         put("workspace", request.workspace)
         put("selectedTab", request.selectedTab)
+        put("restoreOnLaunch", request.restoreOnLaunch)
         put("host", request.config.host)
         put("port", request.config.port)
         put("username", request.config.username)
@@ -75,6 +78,7 @@ object ReconnectCodec {
                 ?: return null
             val selectedTab = (row["selectedTab"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
                 ?: return null
+            val restoreOnLaunch = (row["restoreOnLaunch"] as? JsonPrimitive)?.booleanOrNull ?: false
             val host = (row["host"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
                 ?: return null
             val port = (row["port"] as? JsonPrimitive)?.content?.toIntOrNull() ?: return null
@@ -94,7 +98,7 @@ object ReconnectCodec {
                 passphrase = passphrase,
                 password = password,
             )
-            ReconnectRequest(workspace, selectedTab, config)
+            ReconnectRequest(workspace, selectedTab, config, restoreOnLaunch)
         } catch (error: Exception) {
             null
         }

@@ -8,6 +8,7 @@ data class SessionRow(
     val created: Long,
     val pid: Long,
     val host: String? = null,
+    val cwd: String? = null,
 )
 
 data class SessionIdentity(

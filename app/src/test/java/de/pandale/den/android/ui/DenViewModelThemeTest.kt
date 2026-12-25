@@ -6,6 +6,9 @@ import androidx.lifecycle.ViewModelStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class DenViewModelThemeTest {
     @Test
@@ -133,16 +136,26 @@ class DenViewModelThemeTest {
     }
 
     @Test
-    fun settingsPageReturnsToConnect() {
+    fun settingsPageReturnsToConnect() = runBlocking {
         val viewModelStore = ViewModelStore()
         val target = viewModel(viewModelStore, InMemoryThemeStore())
         try {
             target.openSettings()
+            awaitPage(target, DenPage.SETTINGS)
             assertEquals(DenPage.SETTINGS, target.state.value.page)
             target.closeSettings()
+            awaitPage(target, DenPage.CONNECT)
             assertEquals(DenPage.CONNECT, target.state.value.page)
         } finally {
             viewModelStore.clear()
+        }
+    }
+
+    private suspend fun awaitPage(target: DenViewModel, page: DenPage) {
+        withTimeout(5_000) {
+            while (target.state.value.page != page || target.state.value.busy) {
+                delay(10)
+            }
         }
     }
 

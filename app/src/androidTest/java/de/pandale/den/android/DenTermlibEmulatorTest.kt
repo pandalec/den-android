@@ -25,6 +25,7 @@ class DenTermlibEmulatorTest {
         val input = ConcurrentLinkedQueue<ByteArray>()
         val inputBytes = AtomicInteger()
         val resizes = ConcurrentLinkedQueue<TerminalDimensions>()
+        val clipboardCopies = ConcurrentLinkedQueue<String>()
 
         fun inputText(): String {
             val chunks = input.toList()
@@ -47,6 +48,7 @@ class DenTermlibEmulatorTest {
                 capture.inputBytes.addAndGet(data.size)
             },
             onResize = { dimensions -> capture.resizes.add(dimensions) },
+            onClipboardCopy = { text -> capture.clipboardCopies.add(text) },
         )
         return terminal.emulator ?: throw AssertionError("termlib emulator unavailable")
     }
@@ -156,6 +158,22 @@ class DenTermlibEmulatorTest {
             assertEquals(101, dimensions.columns)
             assertEquals(101 * 8, dimensions.widthPixels)
             assertEquals(33 * 16, dimensions.heightPixels)
+        } finally {
+            emulator.close()
+        }
+    }
+
+    @Test
+    fun osc52CopyIsDecodedAndForwarded() {
+        val capture = Capture()
+        val emulator = newEmulator(capture)
+        try {
+            emulator.writeInput("\u001b]52;c;aGVsbG8gZnJvbSByZW1vdGU=\u0007".toByteArray())
+            val deadline = System.currentTimeMillis() + 15_000
+            while (capture.clipboardCopies.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25)
+            }
+            assertEquals(listOf("hello from remote"), capture.clipboardCopies.toList())
         } finally {
             emulator.close()
         }

@@ -56,6 +56,7 @@ private class FakeCreation(
     val session: String,
     val onKeyboardInput: (ByteArray) -> Unit,
     val onResize: (TerminalDimensions) -> Unit,
+    val onClipboardCopy: (String) -> Unit,
     val terminal: FakeTerminal,
 )
 
@@ -66,9 +67,10 @@ private class FakeFactory : DenTerminalFactory {
         session: String,
         onKeyboardInput: (ByteArray) -> Unit,
         onResize: (TerminalDimensions) -> Unit,
+        onClipboardCopy: (String) -> Unit,
     ): DenTerminal {
         val terminal = FakeTerminal()
-        creations += FakeCreation(session, onKeyboardInput, onResize, terminal)
+        creations += FakeCreation(session, onKeyboardInput, onResize, onClipboardCopy, terminal)
         return terminal
     }
 }
@@ -77,7 +79,13 @@ private fun newRegistry(
     factory: FakeFactory,
     onKeyboardInput: (String, ByteArray) -> Unit = { _, _ -> },
     onResize: (String, TerminalDimensions) -> Unit = { _, _ -> },
-): DenTerminalRegistry = DenTerminalRegistry(factory, onKeyboardInput, onResize)
+    onClipboardCopy: (String, String) -> Unit = { _, _ -> },
+): DenTerminalRegistry = DenTerminalRegistry(
+    factory,
+    onKeyboardInput,
+    onResize,
+    onClipboardCopy = onClipboardCopy,
+)
 
 class DenTerminalRegistryTest {
     @Test
@@ -117,10 +125,12 @@ class DenTerminalRegistryTest {
         val factory = FakeFactory()
         val keyboardInputs = mutableListOf<Pair<String, ByteArray>>()
         val resizes = mutableListOf<Pair<String, TerminalDimensions>>()
+        val clipboardCopies = mutableListOf<Pair<String, String>>()
         val registry = newRegistry(
             factory,
             onKeyboardInput = { session, data -> keyboardInputs += session to data },
             onResize = { session, dimensions -> resizes += session to dimensions },
+            onClipboardCopy = { session, text -> clipboardCopies += session to text },
         )
         registry.sync(listOf(FakeLeg("one"), FakeLeg("two")))
         val oneInput = byteArrayOf(1)
@@ -132,6 +142,8 @@ class DenTerminalRegistryTest {
         factory.creations[1].onKeyboardInput(twoInput)
         factory.creations[1].onResize(twoDimensions)
         factory.creations[0].onResize(oneDimensions)
+        factory.creations[0].onClipboardCopy("first")
+        factory.creations[1].onClipboardCopy("second")
 
         assertEquals(listOf("one", "two"), keyboardInputs.map { it.first })
         assertSame(oneInput, keyboardInputs[0].second)
@@ -141,6 +153,7 @@ class DenTerminalRegistryTest {
         assertSame(oneDimensions, resizes[1].second)
         assertEquals(TerminalDimensions(40, 100, 800, 640), resizes[0].second)
         assertEquals(TerminalDimensions(24, 80, 640, 384), resizes[1].second)
+        assertEquals(listOf("one" to "first", "two" to "second"), clipboardCopies)
     }
 
     @Test

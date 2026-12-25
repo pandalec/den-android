@@ -1,6 +1,5 @@
 package de.pandale.den.android.ui
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -26,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.MoreVert
@@ -606,10 +606,12 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         terminalEmulator = terminal,
                         modifier = Modifier
                             .fillMaxSize()
+                            .testTag("terminal-view")
                             .terminalMouseWheel(
                                 terminal = terminal,
                                 enabled = state.mouseWheel,
                                 onWheel = viewModel::dispatchMouseWheel,
+                                onClick = viewModel::dispatchMouseClick,
                             ),
                         typeface = state.terminalFont.typeface(context),
                         initialFontSize = state.fontSizeSp.sp,
@@ -625,14 +627,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                             { key -> viewModel.dispatchSpecialKey(key) }
                         },
                         onPasteRequest = {
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            val clip = clipboard.primaryClip
-                            val text = if (clip != null && clip.itemCount > 0) {
-                                clip.getItemAt(0).coerceToText(context).toString()
-                            } else {
-                                ""
-                            }
-                            viewModel.pasteTerminalInput(state.selectedTab, text)
+                            viewModel.pasteTerminalClipboard(state.selectedTab)
                         },
                     )
                 }
@@ -686,10 +681,10 @@ private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (state.tabs.size <= 2) {
+        if (state.tabs.size <= 3) {
             PrimaryTabRow(
                 selectedTabIndex = selectedIndex,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("attached-tab-row"),
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
@@ -706,7 +701,7 @@ private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
         } else {
             PrimaryScrollableTabRow(
                 selectedTabIndex = selectedIndex,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("attached-tab-row"),
                 edgePadding = 0.dp,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -723,6 +718,7 @@ private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
             }
         }
         TabOverviewButton(state, viewModel)
+        ToolPickerButton(state, viewModel)
         AttachedMenu(state, viewModel)
     }
 }
@@ -749,7 +745,7 @@ private fun AttachedTab(
                 overflow = TextOverflow.Ellipsis,
             )
         },
-        modifier = modifier,
+        modifier = modifier.testTag("attached-tab"),
     )
 }
 
@@ -849,6 +845,73 @@ private fun TabOverviewButton(state: DenUiState, viewModel: DenViewModel) {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ToolPickerButton(state: DenUiState, viewModel: DenViewModel) {
+    var expanded by remember { mutableStateOf(false) }
+    IconButton(
+        onClick = {
+            expanded = true
+            viewModel.refreshTools()
+        },
+        enabled = !state.busy,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Add,
+            contentDescription = stringResource(R.string.open_tool),
+        )
+    }
+    if (expanded) {
+        ModalBottomSheet(onDismissRequest = { expanded = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.tools_title),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                when {
+                    state.toolError != null -> Text(
+                        stringResource(R.string.tools_error, state.toolError),
+                    )
+                    !state.toolsLoaded -> Text(stringResource(R.string.tools_loading))
+                    state.tools.isEmpty() -> Text(stringResource(R.string.tools_empty))
+                    else -> LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.tools) { tool ->
+                            OutlinedButton(
+                                onClick = {
+                                    expanded = false
+                                    viewModel.openTool(tool)
+                                },
+                                enabled = !state.busy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tool-picker-$tool"),
+                            ) {
+                                Text(tool)
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = { expanded = false },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.tools_close))
                 }
             }
         }

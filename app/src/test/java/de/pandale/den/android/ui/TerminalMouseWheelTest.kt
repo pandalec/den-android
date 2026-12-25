@@ -18,6 +18,14 @@ class TerminalMouseWheelTest {
     }
 
     @Test
+    fun reportsSgrLeftButtonPressAndReleaseAtOneBasedCell() {
+        assertArrayEquals(
+            "\u001b[<0;7;13M\u001b[<0;7;13m".encodeToByteArray(),
+            sgrMouseClickReport(7, 13),
+        )
+    }
+
+    @Test
     fun accumulatesWholeRowsInBothDirections() {
         val accumulator = WheelStepAccumulator(10f)
         assertEquals(0, accumulator.advance(9f))
