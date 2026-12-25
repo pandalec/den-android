@@ -828,7 +828,7 @@ class DenEmulatorAcceptanceTest {
             assertEquals(14, preferences.getInt(SharedPreferencesThemeStore.FONT_SIZE_KEY, -1))
             captureScreenshot("shot-terminal-settings.png")
 
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             composeRule.waitForIdle()
             assertSame(emulator, viewModel.terminalFor(workspace))
@@ -911,7 +911,7 @@ class DenEmulatorAcceptanceTest {
             composeRule.onNodeWithTag("terminal-theme-catppuccin").performClick()
             awaitState { it.terminalTheme == TerminalTheme.CATPPUCCIN }
             composeRule.onNodeWithTag("terminal-theme-mode-custom").assertIsSelected()
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             assertSame(emulator, viewModel.terminalFor(workspace))
             assertBackground(30, 30, 46)
@@ -929,7 +929,7 @@ class DenEmulatorAcceptanceTest {
                 TerminalThemeMode.LIGHT.name,
                 preferences.getString(SharedPreferencesThemeStore.TERMINAL_THEME_MODE_KEY, null),
             )
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             assertSame(emulator, viewModel.terminalFor(workspace))
             assertBackground(250, 250, 251)
@@ -943,7 +943,7 @@ class DenEmulatorAcceptanceTest {
                 it.terminalThemeMode == TerminalThemeMode.DARK &&
                     it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN
             }
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             assertSame(emulator, viewModel.terminalFor(workspace))
             assertBackground(30, 30, 46)
@@ -958,7 +958,7 @@ class DenEmulatorAcceptanceTest {
                 TerminalThemeMode.SYSTEM.name,
                 preferences.getString(SharedPreferencesThemeStore.TERMINAL_THEME_MODE_KEY, null),
             )
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState {
                 it.page == DenPage.ATTACHED && !it.busy && !it.systemInDarkTheme &&
                     it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN_LATTE
@@ -1081,7 +1081,7 @@ class DenEmulatorAcceptanceTest {
             assertTrue("glyph pixels=$litPixels", litPixels > 20)
             saveScreenshot(glyphBitmap, "shot-nerd-font-glyph.png")
 
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             composeRule.waitForIdle()
             Thread.sleep(500)
@@ -1245,7 +1245,7 @@ class DenEmulatorAcceptanceTest {
             }
             captureScreenshot("shot-extra-keys-layout-settings.png")
 
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             focusTerminal()
             awaitImeVisible()
@@ -1266,7 +1266,7 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.SETTINGS }
             composeRule.onNodeWithTag("extra-keys-enabled").performScrollTo().performClick()
             awaitState { !it.extraKeys.enabled }
-            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Back").performScrollTo().performClick()
             awaitState { it.page == DenPage.ATTACHED && !it.busy }
             composeRule.waitForIdle()
             assertTrue(
