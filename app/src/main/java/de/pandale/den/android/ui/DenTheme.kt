@@ -86,6 +86,8 @@ interface ThemeStore {
     fun saveTerminalTheme(theme: TerminalTheme)
     fun loadFontSizeSp(): Int
     fun saveFontSizeSp(size: Int)
+    fun loadTerminalFont(): TerminalFont
+    fun saveTerminalFont(font: TerminalFont)
     fun loadExtraKeys(): ExtraKeysConfig
     fun saveExtraKeys(config: ExtraKeysConfig)
 }
@@ -94,6 +96,7 @@ class InMemoryThemeStore : ThemeStore {
     private var theme = DenTheme.SYSTEM
     private var terminalTheme = TerminalTheme.DEFAULT
     private var fontSizeSp = DEFAULT_FONT_SIZE_SP
+    private var terminalFont = TerminalFont.SYSTEM
     private var extraKeys = ExtraKeysConfig()
 
     @Synchronized
@@ -118,6 +121,14 @@ class InMemoryThemeStore : ThemeStore {
     @Synchronized
     override fun saveFontSizeSp(size: Int) {
         fontSizeSp = size
+    }
+
+    @Synchronized
+    override fun loadTerminalFont(): TerminalFont = terminalFont
+
+    @Synchronized
+    override fun saveTerminalFont(font: TerminalFont) {
+        terminalFont = font
     }
 
     @Synchronized
@@ -160,6 +171,15 @@ class SharedPreferencesThemeStore(context: Context) : ThemeStore {
         preferences.edit().putInt(FONT_SIZE_KEY, size).apply()
     }
 
+    override fun loadTerminalFont(): TerminalFont {
+        val stored = preferences.getString(TERMINAL_FONT_KEY, null)
+        return TerminalFont.entries.firstOrNull { it.name == stored } ?: TerminalFont.SYSTEM
+    }
+
+    override fun saveTerminalFont(font: TerminalFont) {
+        preferences.edit().putString(TERMINAL_FONT_KEY, font.name).apply()
+    }
+
     override fun loadExtraKeys(): ExtraKeysConfig = ExtraKeysConfig.decode(
         preferences.getBoolean(EXTRA_KEYS_ENABLED_KEY, true),
         preferences.getString(EXTRA_KEYS_ORDER_KEY, null),
@@ -179,6 +199,7 @@ class SharedPreferencesThemeStore(context: Context) : ThemeStore {
         const val THEME_KEY = "theme"
         const val TERMINAL_THEME_KEY = "terminal-theme"
         const val FONT_SIZE_KEY = "font-size-sp"
+        const val TERMINAL_FONT_KEY = "terminal-font"
         const val EXTRA_KEYS_ENABLED_KEY = "extra-keys-enabled"
         const val EXTRA_KEYS_ORDER_KEY = "extra-keys-order"
         const val EXTRA_KEYS_VISIBLE_KEY = "extra-keys-visible"

@@ -25,6 +25,7 @@ SUITES = [
     ("workflow-corrupt-reconnect", f"{WORKFLOW}#corruptAutoReconnectShowsErrorAndRetainsPayload", 1),
     ("workflow-theme", f"{WORKFLOW}#themeSelectionChangesColorsAndPersistsAfterActivityReload", 1),
     ("workflow-terminal-settings", f"{WORKFLOW}#terminalSettingsApplyToExistingEmulatorAndPersist", 1),
+    ("workflow-terminal-font", f"{WORKFLOW}#terminalNerdFontRendersGlyphAndPersists", 1),
     ("workflow-host-key-rejection", f"{WORKFLOW}#wrongPinnedHostKeyShowsVisibleError", 1),
     ("workflow-host-close", f"{WORKFLOW}#hostCloseRequestCausesVisibleAutoDetach", 1),
     ("workflow-status-row", f"{WORKFLOW}#terminalStatusMessagesStayOutOfTerminalView", 1),

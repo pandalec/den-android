@@ -143,6 +143,7 @@ class DenViewModel internal constructor(
                 theme = themeStore.load(),
                 terminalTheme = themeStore.loadTerminalTheme(),
                 fontSizeSp = themeStore.loadFontSizeSp(),
+                terminalFont = themeStore.loadTerminalFont(),
                 extraKeys = themeStore.loadExtraKeys(),
             )
         }
@@ -380,6 +381,20 @@ class DenViewModel internal constructor(
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(settingsError = "Could not save font size: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onTerminalFontChange(font: TerminalFont) {
+        if (cleared) {
+            return
+        }
+        try {
+            themeStore.saveTerminalFont(font)
+            mutableState.update { it.copy(terminalFont = font, settingsError = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(settingsError = "Could not save terminal font: ${error.describe()}")
             }
         }
     }

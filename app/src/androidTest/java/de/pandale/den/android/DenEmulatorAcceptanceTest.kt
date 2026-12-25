@@ -4,6 +4,10 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.util.Base64
 import android.util.Log
@@ -47,6 +51,7 @@ import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenTheme
+import de.pandale.den.android.ui.TerminalFont
 import de.pandale.den.android.ui.TerminalTheme
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
@@ -56,6 +61,7 @@ import de.pandale.den.android.ui.ExtraKeysConfig
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 import de.pandale.den.android.ui.SharedPreferencesThemeStore
 import de.pandale.den.android.ui.StickyState
+import de.pandale.den.android.ui.typeface
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.VTermKey
@@ -854,6 +860,104 @@ class DenEmulatorAcceptanceTest {
             }
             viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
             viewModel.onFontSizeChange(11)
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun terminalNerdFontRendersGlyphAndPersists() {
+        val workspace = "android-emulator-font-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val themeStore = SharedPreferencesThemeStore(context)
+        val preferences = context.getSharedPreferences(
+            SharedPreferencesThemeStore.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+            typeText(emulator, "python3 -c 'print(\"NF_\"+chr(0xe0b0)+\"_END\")'")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) {
+                it.outputText.contains("NF_") && it.outputText.contains("_END")
+            }
+            composeRule.waitForIdle()
+            val systemTerminal = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            saveScreenshot(systemTerminal, "shot-terminal-font-system.png")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithText("JetBrains Mono NF").performScrollTo().performClick()
+            awaitState { it.terminalFont == TerminalFont.JETBRAINS_MONO_NERD }
+            assertEquals(
+                TerminalFont.JETBRAINS_MONO_NERD.name,
+                preferences.getString(SharedPreferencesThemeStore.TERMINAL_FONT_KEY, null),
+            )
+            val license = context.assets.open("licenses/JetBrainsMonoNerdFont-OFL.txt")
+                .bufferedReader().use { it.readText() }
+            assertTrue(license.contains("SIL OPEN FONT LICENSE"))
+            val typeface = TerminalFont.JETBRAINS_MONO_NERD.typeface(context)
+            assertTrue(typeface !== Typeface.MONOSPACE)
+            val glyph = String(Character.toChars(0xe0b0))
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 48f
+                color = Color.WHITE
+                this.typeface = typeface
+            }
+            assertTrue(paint.hasGlyph(glyph))
+            val glyphBitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            Canvas(glyphBitmap).apply {
+                drawColor(Color.BLACK)
+                drawText(glyph, 8f, 64f, paint)
+            }
+            var litPixels = 0
+            for (y in 0 until glyphBitmap.height) {
+                for (x in 0 until glyphBitmap.width) {
+                    if (Color.red(glyphBitmap.getPixel(x, y)) > 128) {
+                        litPixels += 1
+                    }
+                }
+            }
+            assertTrue("glyph pixels=$litPixels", litPixels > 20)
+            saveScreenshot(glyphBitmap, "shot-nerd-font-glyph.png")
+
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            composeRule.waitForIdle()
+            Thread.sleep(500)
+            val nerdTerminal = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            saveScreenshot(nerdTerminal, "shot-terminal-font-nerd.png")
+            val difference = bitmapDifference(systemTerminal, nerdTerminal, top = 72, bottom = 240)
+            assertTrue("terminal font pixel difference=$difference", difference > 100)
+
+            viewModel.disconnect()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.onNodeWithContentDescription("Settings").performClick()
+            awaitState {
+                it.page == DenPage.SETTINGS &&
+                    it.terminalFont == TerminalFont.JETBRAINS_MONO_NERD
+            }
+            composeRule.onNodeWithText("JetBrains Mono NF").performScrollTo().assertIsSelected()
+        } finally {
+            themeStore.saveTerminalFont(TerminalFont.SYSTEM)
             cleanupAfterTest(fixture, workspace, emptyList())
         }
     }

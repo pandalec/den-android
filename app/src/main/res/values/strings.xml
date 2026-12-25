@@ -10,6 +10,9 @@
     <string name="terminal_theme_catppuccin">Catppuccin</string>
     <string name="font_size_title">Terminal font size</string>
     <string name="font_size_value">%1$d sp</string>
+    <string name="terminal_font_title">Terminal font</string>
+    <string name="terminal_font_system">System monospace</string>
+    <string name="terminal_font_jetbrains_mono_nerd">JetBrains Mono NF</string>
     <string name="extra_keys_title">Extra keys</string>
     <string name="extra_keys_layout_help">Drag a handle to reorder keys. Check the keys to show above the keyboard.</string>
     <string name="extra_keys_drag">Drag %1$s</string>

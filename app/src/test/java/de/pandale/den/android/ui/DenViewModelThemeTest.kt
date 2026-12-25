@@ -40,14 +40,18 @@ class DenViewModelThemeTest {
         val first = viewModel(firstStore, themeStore)
         assertEquals(TerminalTheme.DEFAULT, first.state.value.terminalTheme)
         assertEquals(DEFAULT_FONT_SIZE_SP, first.state.value.fontSizeSp)
+        assertEquals(TerminalFont.SYSTEM, first.state.value.terminalFont)
 
         first.onTerminalThemeChange(TerminalTheme.CATPPUCCIN)
         first.onFontSizeChange(14)
+        first.onTerminalFontChange(TerminalFont.JETBRAINS_MONO_NERD)
 
         assertEquals(TerminalTheme.CATPPUCCIN, first.state.value.terminalTheme)
         assertEquals(14, first.state.value.fontSizeSp)
+        assertEquals(TerminalFont.JETBRAINS_MONO_NERD, first.state.value.terminalFont)
         assertEquals(TerminalTheme.CATPPUCCIN, themeStore.loadTerminalTheme())
         assertEquals(14, themeStore.loadFontSizeSp())
+        assertEquals(TerminalFont.JETBRAINS_MONO_NERD, themeStore.loadTerminalFont())
         firstStore.clear()
 
         val secondStore = ViewModelStore()
@@ -55,12 +59,15 @@ class DenViewModelThemeTest {
         try {
             assertEquals(TerminalTheme.CATPPUCCIN, second.state.value.terminalTheme)
             assertEquals(14, second.state.value.fontSizeSp)
+            assertEquals(TerminalFont.JETBRAINS_MONO_NERD, second.state.value.terminalFont)
             second.onFontSizeChange(7)
             assertEquals(14, second.state.value.fontSizeSp)
             second.onTerminalThemeChange(TerminalTheme.DEFAULT)
             second.onFontSizeChange(DEFAULT_FONT_SIZE_SP)
+            second.onTerminalFontChange(TerminalFont.SYSTEM)
             assertEquals(TerminalTheme.DEFAULT, second.state.value.terminalTheme)
             assertEquals(DEFAULT_FONT_SIZE_SP, second.state.value.fontSizeSp)
+            assertEquals(TerminalFont.SYSTEM, second.state.value.terminalFont)
         } finally {
             secondStore.clear()
         }

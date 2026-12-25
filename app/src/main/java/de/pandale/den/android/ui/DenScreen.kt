@@ -335,6 +335,14 @@ private fun SettingsPage(state: DenUiState, viewModel: DenViewModel, modifier: M
             onSelect = viewModel::onFontSizeChange,
             label = { stringResource(R.string.font_size_value, it) },
         )
+        SettingsChoiceRow(
+            title = stringResource(R.string.terminal_font_title),
+            options = TerminalFont.entries,
+            selected = state.terminalFont,
+            enabled = !state.busy,
+            onSelect = viewModel::onTerminalFontChange,
+            label = { stringResource(it.labelRes()) },
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = stringResource(R.string.extra_keys_title),
@@ -586,6 +594,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                                 enabled = state.mouseWheel,
                                 onWheel = viewModel::dispatchMouseWheel,
                             ),
+                        typeface = state.terminalFont.typeface(context),
                         initialFontSize = state.fontSizeSp.sp,
                         backgroundColor = state.terminalTheme.backgroundColor,
                         foregroundColor = state.terminalTheme.foregroundColor,
@@ -622,7 +631,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                 ) {
                     Text(
                         text = state.outputText,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = state.terminalFont.composeFontFamily(),
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = state.fontSizeSp.sp,
                         color = state.terminalTheme.foregroundColor,
