@@ -2,7 +2,14 @@
 <resources>
     <string name="app_name">Den</string>
     <string name="connect_title">Connect to a den host</string>
-    <string name="theme_title">Theme</string>
+    <string name="theme_title">App theme</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_back">Back</string>
+    <string name="terminal_theme_title">Terminal theme</string>
+    <string name="terminal_theme_default">Default</string>
+    <string name="terminal_theme_catppuccin">Catppuccin</string>
+    <string name="font_size_title">Terminal font size</string>
+    <string name="font_size_value">%1$d sp</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_system">System</string>

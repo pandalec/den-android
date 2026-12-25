@@ -59,6 +59,7 @@ class DenTerminalRegistry(
     private val factory: DenTerminalFactory,
     private val onKeyboardInput: (String, ByteArray) -> Unit,
     private val onResize: (String, TerminalDimensions) -> Unit,
+    private val terminalTheme: () -> TerminalTheme = { TerminalTheme.DEFAULT },
 ) {
     private val entries = mutableMapOf<String, RegistryEntry>()
 
@@ -84,6 +85,17 @@ class DenTerminalRegistry(
                 onResize = { dimensions -> onResize(session, dimensions) },
             )
             entries[session] = RegistryEntry(leg, terminal)
+            val theme = terminalTheme()
+            if (theme != TerminalTheme.DEFAULT) {
+                terminal.emulator?.let(theme::applyTo)
+            }
+        }
+    }
+
+    @Synchronized
+    fun applyTheme(theme: TerminalTheme) {
+        entries.values.forEach { entry ->
+            entry.terminal.emulator?.let(theme::applyTo)
         }
     }
 

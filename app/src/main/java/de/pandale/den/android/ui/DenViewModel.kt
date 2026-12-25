@@ -127,6 +127,7 @@ class DenViewModel internal constructor(
         terminalFactory,
         ::onTerminalKeyboardInput,
         ::onTerminalResize,
+        { mutableState.value.terminalTheme },
     )
     private val mutableState = MutableStateFlow(DenUiState())
 
@@ -136,7 +137,12 @@ class DenViewModel internal constructor(
 
     init {
         mutableState.update {
-            it.copy(knownHosts = knownHostStore.loadAll(), theme = themeStore.load())
+            it.copy(
+                knownHosts = knownHostStore.loadAll(),
+                theme = themeStore.load(),
+                terminalTheme = themeStore.loadTerminalTheme(),
+                fontSizeSp = themeStore.loadFontSizeSp(),
+            )
         }
     }
 
@@ -332,10 +338,67 @@ class DenViewModel internal constructor(
         }
         try {
             themeStore.save(theme)
-            mutableState.update { it.copy(theme = theme, connectError = null) }
+            mutableState.update { it.copy(theme = theme, settingsError = null) }
         } catch (error: Exception) {
             mutableState.update {
-                it.copy(connectError = "Could not save theme: ${error.describe()}")
+                it.copy(settingsError = "Could not save theme: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onTerminalThemeChange(theme: TerminalTheme) {
+        if (cleared) {
+            return
+        }
+        try {
+            themeStore.saveTerminalTheme(theme)
+            terminals.applyTheme(theme)
+            mutableState.update { it.copy(terminalTheme = theme, settingsError = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(settingsError = "Could not save terminal theme: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onFontSizeChange(size: Int) {
+        if (cleared || size !in 8..24) {
+            return
+        }
+        try {
+            themeStore.saveFontSizeSp(size)
+            mutableState.update { it.copy(fontSizeSp = size, settingsError = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(settingsError = "Could not save font size: ${error.describe()}")
+            }
+        }
+    }
+
+    fun openSettings() {
+        val current = mutableState.value
+        if (cleared || current.busy || current.page == DenPage.SETTINGS) {
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.SETTINGS, settingsError = null) }
+    }
+
+    fun closeSettings() {
+        if (cleared || mutableState.value.page != DenPage.SETTINGS) {
+            return
+        }
+        val returnPage = synchronized(lifecycleLock) {
+            when {
+                session == null -> DenPage.CONNECT
+                currentRoutePath != null && mutableState.value.workspace != null -> DenPage.ATTACHED
+                else -> DenPage.WORKSPACES
+            }
+        }
+        mutableState.update { current ->
+            if (current.page == DenPage.SETTINGS) {
+                current.copy(page = returnPage, settingsError = null)
+            } else {
+                current
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import de.pandale.den.android.R
 import org.connectbot.terminal.Terminal
 
@@ -79,6 +81,7 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
             DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier, onConnect)
             DenPage.WORKSPACES -> WorkspacesPage(state, viewModel, pageModifier)
             DenPage.ATTACHED -> AttachedPage(state, viewModel, pageModifier)
+            DenPage.SETTINGS -> SettingsPage(state, viewModel, pageModifier)
         }
     }
 }
@@ -97,26 +100,16 @@ private fun ConnectPage(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = stringResource(R.string.connect_title),
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        Text(
-            text = stringResource(R.string.theme_title),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            DenTheme.entries.forEachIndexed { index, theme ->
-                SegmentedButton(
-                    selected = state.theme == theme,
-                    onClick = { viewModel.onThemeChange(theme) },
-                    shape = SegmentedButtonDefaults.itemShape(index, DenTheme.entries.size),
-                    label = {
-                        Text(
-                            text = stringResource(theme.labelRes()),
-                            maxLines = 1,
-                        )
-                    },
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.connect_title),
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = viewModel::openSettings, enabled = !state.busy) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = stringResource(R.string.settings_title),
                 )
             }
         }
@@ -283,6 +276,83 @@ private fun ConnectPage(
 }
 
 @Composable
+private fun SettingsPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.settings_title),
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = viewModel::closeSettings) {
+                Text(stringResource(R.string.settings_back))
+            }
+        }
+        SettingsChoiceRow(
+            title = stringResource(R.string.theme_title),
+            options = DenTheme.entries,
+            selected = state.theme,
+            enabled = !state.busy,
+            onSelect = viewModel::onThemeChange,
+            label = { stringResource(it.labelRes()) },
+        )
+        SettingsChoiceRow(
+            title = stringResource(R.string.terminal_theme_title),
+            options = TerminalTheme.entries,
+            selected = state.terminalTheme,
+            enabled = !state.busy,
+            onSelect = viewModel::onTerminalThemeChange,
+            label = { stringResource(it.labelRes()) },
+        )
+        SettingsChoiceRow(
+            title = stringResource(R.string.font_size_title),
+            options = TERMINAL_FONT_SIZE_CHOICES,
+            selected = state.fontSizeSp,
+            enabled = !state.busy,
+            onSelect = viewModel::onFontSizeChange,
+            label = { stringResource(R.string.font_size_value, it) },
+        )
+        if (state.settingsError != null) {
+            Text(
+                text = stringResource(R.string.attached_error, state.settingsError),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+@Composable
+private fun <T> SettingsChoiceRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    enabled: Boolean,
+    onSelect: (T) -> Unit,
+    label: @Composable (T) -> String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = title, style = MaterialTheme.typography.titleMedium)
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, option ->
+                SegmentedButton(
+                    selected = selected == option,
+                    onClick = { onSelect(option) },
+                    enabled = enabled,
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    label = { Text(text = label(option), maxLines = 1) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun KnownHostRow(
     entry: KnownHost,
     enabled: Boolean,
@@ -330,10 +400,19 @@ private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier:
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = stringResource(R.string.workspaces_title),
-            style = MaterialTheme.typography.headlineSmall,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.workspaces_title),
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = viewModel::openSettings, enabled = !state.busy) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = stringResource(R.string.settings_title),
+                )
+            }
+        }
         if (state.listError != null) {
             Text(
                 text = stringResource(R.string.attached_error, state.listError),
@@ -387,7 +466,8 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .background(state.terminalTheme.backgroundColor),
         ) {
             val terminal = viewModel.terminalFor(state.selectedTab)
             if (terminal != null) {
@@ -402,6 +482,9 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                                 enabled = state.mouseWheel,
                                 onWheel = viewModel::dispatchMouseWheel,
                             ),
+                        initialFontSize = state.fontSizeSp.sp,
+                        backgroundColor = state.terminalTheme.backgroundColor,
+                        foregroundColor = state.terminalTheme.foregroundColor,
                         keyboardEnabled = true,
                         showSoftKeyboard = true,
                         modifierManager = viewModel.modifiers,
@@ -437,6 +520,8 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         text = state.outputText,
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
+                        fontSize = state.fontSizeSp.sp,
+                        color = state.terminalTheme.foregroundColor,
                     )
                 }
             }
@@ -657,6 +742,14 @@ private fun AttachedMenu(state: DenUiState, viewModel: DenViewModel) {
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.settings_title)) },
+                onClick = {
+                    expanded = false
+                    viewModel.openSettings()
+                },
+                enabled = !state.busy,
+            )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.menu_workspaces)) },
                 onClick = {

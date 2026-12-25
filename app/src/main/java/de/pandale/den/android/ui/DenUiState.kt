@@ -4,6 +4,7 @@ enum class DenPage {
     CONNECT,
     WORKSPACES,
     ATTACHED,
+    SETTINGS,
 }
 
 data class WorkspaceRowState(
@@ -31,6 +32,9 @@ data class DenUiState(
     val hostKeyPrompt: HostKeyPromptState? = null,
     val knownHosts: List<KnownHost> = emptyList(),
     val theme: DenTheme = DenTheme.SYSTEM,
+    val terminalTheme: TerminalTheme = TerminalTheme.DEFAULT,
+    val fontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
+    val settingsError: String? = null,
     val workspaces: List<WorkspaceRowState> = emptyList(),
     val listError: String? = null,
     val workspace: String? = null,

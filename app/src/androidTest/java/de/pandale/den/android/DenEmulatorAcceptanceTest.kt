@@ -44,6 +44,7 @@ import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ui.DenPage
 import de.pandale.den.android.ui.DenTheme
+import de.pandale.den.android.ui.TerminalTheme
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
@@ -59,6 +60,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -568,6 +570,13 @@ class DenEmulatorAcceptanceTest {
             Context.MODE_PRIVATE,
         )
         try {
+            assertTrue(
+                composeRule.onAllNodesWithText("Light", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isEmpty(),
+            )
+            composeRule.onNodeWithContentDescription("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
             composeRule.onNodeWithText("Light").performClick()
             awaitState { it.theme == DenTheme.LIGHT }
             composeRule.onNodeWithText("Light").assertIsSelected()
@@ -592,7 +601,9 @@ class DenEmulatorAcceptanceTest {
             composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
             composeRule.activity.viewModelStore.clear()
             composeRule.activityRule.scenario.recreate()
-            awaitState { it.theme == DenTheme.DARK }
+            awaitState { it.theme == DenTheme.DARK && it.page == DenPage.CONNECT }
+            composeRule.onNodeWithContentDescription("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
             composeRule.onNodeWithText("Dark").assertIsSelected()
             assertTrue(rootBackgroundLuminance() < 0.5)
 
@@ -601,6 +612,90 @@ class DenEmulatorAcceptanceTest {
             composeRule.onNodeWithText("System").assertIsSelected()
         } finally {
             viewModel.onThemeChange(DenTheme.SYSTEM)
+        }
+    }
+
+    @Test
+    fun terminalSettingsApplyToExistingEmulatorAndPersist() {
+        val workspace = "android-emulator-settings-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        val preferences = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences(
+            SharedPreferencesThemeStore.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        try {
+            viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            viewModel.onFontSizeChange(11)
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+            composeRule.waitForIdle()
+            val initialDimensions = emulator.dimensions
+            assertTrue(
+                "initial dimensions=$initialDimensions",
+                initialDimensions.columns in 1..79,
+            )
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithText("Catppuccin").performClick()
+            awaitState { it.terminalTheme == TerminalTheme.CATPPUCCIN }
+            composeRule.onNodeWithText("14 sp").performClick()
+            awaitState { it.fontSizeSp == 14 }
+            assertEquals(
+                TerminalTheme.CATPPUCCIN.name,
+                preferences.getString(SharedPreferencesThemeStore.TERMINAL_THEME_KEY, null),
+            )
+            assertEquals(14, preferences.getInt(SharedPreferencesThemeStore.FONT_SIZE_KEY, -1))
+            captureScreenshot("shot-terminal-settings.png")
+
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            composeRule.waitForIdle()
+            assertSame(emulator, viewModel.terminalFor(workspace))
+            awaitState(30_000) {
+                val dimensions = emulator.dimensions
+                dimensions.rows < initialDimensions.rows ||
+                    dimensions.columns < initialDimensions.columns
+            }
+            val background = rootCenterRightPixel()
+            assertEquals(30, (background ushr 16) and 0xff)
+            assertEquals(30, (background ushr 8) and 0xff)
+            assertEquals(46, background and 0xff)
+            captureScreenshot("shot-terminal-catppuccin.png")
+
+            typeText(emulator, "printf 'SETTINGS_%s\\n' OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("SETTINGS_OK") }
+
+            viewModel.disconnect()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.onNodeWithContentDescription("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithText("Catppuccin").assertIsSelected()
+            composeRule.onNodeWithText("14 sp").assertIsSelected()
+        } finally {
+            if (viewModel.state.value.page == DenPage.SETTINGS) {
+                viewModel.closeSettings()
+            }
+            viewModel.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            viewModel.onFontSizeChange(11)
+            cleanupAfterTest(fixture, workspace, emptyList())
         }
     }
 
@@ -1427,6 +1522,12 @@ class DenEmulatorAcceptanceTest {
         val green = (pixel ushr 8) and 0xff
         val blue = pixel and 0xff
         return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+    }
+
+    private fun rootCenterRightPixel(): Int {
+        composeRule.waitForIdle()
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        return image.getPixel(image.width - 3, image.height / 2)
     }
 
     private fun captureScreenshot(name: String) {

@@ -32,6 +32,53 @@ class DenViewModelThemeTest {
         }
     }
 
+    @Test
+    fun terminalSettingsPersistInFreshViewModel() {
+        val themeStore = InMemoryThemeStore()
+        val firstStore = ViewModelStore()
+        val first = viewModel(firstStore, themeStore)
+        assertEquals(TerminalTheme.DEFAULT, first.state.value.terminalTheme)
+        assertEquals(DEFAULT_FONT_SIZE_SP, first.state.value.fontSizeSp)
+
+        first.onTerminalThemeChange(TerminalTheme.CATPPUCCIN)
+        first.onFontSizeChange(14)
+
+        assertEquals(TerminalTheme.CATPPUCCIN, first.state.value.terminalTheme)
+        assertEquals(14, first.state.value.fontSizeSp)
+        assertEquals(TerminalTheme.CATPPUCCIN, themeStore.loadTerminalTheme())
+        assertEquals(14, themeStore.loadFontSizeSp())
+        firstStore.clear()
+
+        val secondStore = ViewModelStore()
+        val second = viewModel(secondStore, themeStore)
+        try {
+            assertEquals(TerminalTheme.CATPPUCCIN, second.state.value.terminalTheme)
+            assertEquals(14, second.state.value.fontSizeSp)
+            second.onFontSizeChange(7)
+            assertEquals(14, second.state.value.fontSizeSp)
+            second.onTerminalThemeChange(TerminalTheme.DEFAULT)
+            second.onFontSizeChange(DEFAULT_FONT_SIZE_SP)
+            assertEquals(TerminalTheme.DEFAULT, second.state.value.terminalTheme)
+            assertEquals(DEFAULT_FONT_SIZE_SP, second.state.value.fontSizeSp)
+        } finally {
+            secondStore.clear()
+        }
+    }
+
+    @Test
+    fun settingsPageReturnsToConnect() {
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, InMemoryThemeStore())
+        try {
+            target.openSettings()
+            assertEquals(DenPage.SETTINGS, target.state.value.page)
+            target.closeSettings()
+            assertEquals(DenPage.CONNECT, target.state.value.page)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
     private fun viewModel(store: ViewModelStore, themeStore: ThemeStore): DenViewModel {
         val factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {

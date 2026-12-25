@@ -705,6 +705,44 @@ class DenViewModelNavigationTest {
         }
     }
 
+    @Test
+    fun settingsPreservesAttachmentAndReturnsToOriginPage() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            val attached = target.state.value
+            val leg = transport.legs.single()
+            val bridge = transport.bridges.single()
+
+            target.openSettings()
+            assertEquals(DenPage.SETTINGS, target.state.value.page)
+            target.onTerminalThemeChange(TerminalTheme.CATPPUCCIN)
+            target.onFontSizeChange(14)
+            target.closeSettings()
+
+            val restored = target.state.value
+            assertEquals(DenPage.ATTACHED, restored.page)
+            assertEquals(attached.selectedTab, restored.selectedTab)
+            assertEquals(attached.tabs, restored.tabs)
+            assertEquals(TerminalTheme.CATPPUCCIN, restored.terminalTheme)
+            assertEquals(14, restored.fontSizeSp)
+            assertEquals(leg, transport.legs.single())
+            assertEquals(bridge, transport.bridges.single())
+            assertFalse(leg.closed)
+            assertFalse(bridge.closed)
+
+            target.backToWorkspaces()
+            awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
+            target.openSettings()
+            target.closeSettings()
+            assertEquals(DenPage.WORKSPACES, target.state.value.page)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
     private fun viewModel(
         store: ViewModelStore,
         transport: NavTransport,
