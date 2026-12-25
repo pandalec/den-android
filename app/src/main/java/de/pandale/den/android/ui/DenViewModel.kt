@@ -142,7 +142,7 @@ class DenViewModel internal constructor(
     val keyguardInteraction: SharedFlow<android.app.PendingIntent> = mutableKeyguardInteraction
 
     @Volatile
-    private var hostResumed = false
+    private var hostResumed = true
 
     private val buffers = LegOutputBuffers(LEG_BUFFER_BYTES)
     private val mouseModes = TerminalMouseModeTracker()
@@ -334,6 +334,13 @@ class DenViewModel internal constructor(
                 if (isStale()) {
                     return
                 }
+                // While backgrounded, Android drops the SSH connection and all
+                // leg channels close. Don't remove tabs - the reconnect on
+                // resume re-establishes them. Processing closures here would
+                // tear down the session before reconnect can happen.
+                if (!hostResumed) {
+                    return
+                }
                 val current = mutableState.value
                 val attachedOrOverview = current.page == DenPage.ATTACHED ||
                     current.page == DenPage.TAB_OVERVIEW
@@ -373,9 +380,6 @@ class DenViewModel internal constructor(
                             "Leg $session closed: ${e.describe()}"
                         },
                     )
-                }
-                if (remainingTabs.isEmpty()) {
-                    backToWorkspaces()
                 }
             }
 
