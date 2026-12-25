@@ -4,9 +4,13 @@ Native Android client for den workspaces over LAN. The host keeps ownership
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
-Current status: version 0.2.3 keeps the existing-workspace and real-tab scope and
-adds an explicit New workspace action that runs den's remote fzf picker and attaches
-the selected workspace without changing the non-creating takeover path.
+Current status: version 0.2.4 adds configured `[[tools]]` launchers from Android
+and Neovim, text and image clipboard sharing, mouse-aware touch input including
+held taps, restore only from attached tab pages, and workspace root plus two-tab
+geometry. Configured tools and clipboard integration require den/dend 0.10.12 or
+newer. The existing-workspace and real-tab scope keeps an explicit New workspace
+action that runs den's remote fzf picker and attaches the selected workspace
+without changing the non-creating takeover path.
 Sensitive SSH fields use native secure input without IME suggestions or personalized
 learning. Material 3 tabs route real keyboard input to the selected termlib emulator,
 including after tab switches and reconnects. The terminal supports full-width
