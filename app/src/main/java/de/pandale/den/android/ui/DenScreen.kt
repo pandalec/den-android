@@ -725,7 +725,7 @@ private fun AttachedTabBar(state: DenUiState, viewModel: DenViewModel) {
                         selected = tab.session == state.selectedTab,
                         enabled = !state.busy,
                         onClick = { viewModel.selectTab(tab.session) },
-                        modifier = Modifier.widthIn(min = 90.dp, max = 240.dp),
+                        modifier = Modifier.widthIn(min = 72.dp, max = 140.dp),
                     )
                 }
             }

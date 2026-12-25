@@ -69,7 +69,7 @@ interface DenClientSessionListener {
 
     fun onRouteClosed(route: ViewerRoute, error: Throwable?) {}
 
-    fun onLegClosed(session: String, error: Throwable) {}
+    fun onLegClosed(session: String, error: Throwable?) {}
 
     fun onStateChanged(state: ControllerState) {}
 }
@@ -916,7 +916,9 @@ class DenClientSession internal constructor(
         } catch (error: Throwable) {
             failure = error
         }
-        if (failure != null && isCurrent(running.generation) && !isRetiredLeg(running, leg.identity)) {
+        if (isCurrent(running.generation) && !isRetiredLeg(running, leg.identity) &&
+            !isStopRequested(running)
+        ) {
             listener.onLegClosed(leg.identity.name, failure)
         }
         if (isCurrent(running.generation) && isRetiredLeg(running, leg.identity)) {

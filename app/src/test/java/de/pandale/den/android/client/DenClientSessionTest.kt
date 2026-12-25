@@ -302,8 +302,8 @@ private class RecordingListener : DenClientSessionListener {
     val routeClosed = Collections.synchronizedList(mutableListOf<Pair<ViewerRoute, Throwable?>>())
     val routeClosedEvents = Channel<Pair<ViewerRoute, Throwable?>>(Channel.UNLIMITED)
     val closeRequestEvents = Channel<String>(Channel.UNLIMITED)
-    val legClosed = Collections.synchronizedList(mutableListOf<Pair<String, Throwable>>())
-    val legClosedEvents = Channel<Pair<String, Throwable>>(Channel.UNLIMITED)
+    val legClosed = Collections.synchronizedList(mutableListOf<Pair<String, Throwable?>>())
+    val legClosedEvents = Channel<Pair<String, Throwable?>>(Channel.UNLIMITED)
     val stateChanged = Collections.synchronizedList(mutableListOf<ControllerState>())
     val stateChangedEvents = Channel<ControllerState>(Channel.UNLIMITED)
     val legsReady = Collections.synchronizedList(mutableListOf<ControllerState>())
@@ -351,7 +351,7 @@ private class RecordingListener : DenClientSessionListener {
         routeClosedEvents.trySend(route to error)
     }
 
-    override fun onLegClosed(session: String, error: Throwable) {
+    override fun onLegClosed(session: String, error: Throwable?) {
         legClosed += session to error
         legClosedEvents.trySend(session to error)
     }
@@ -1752,7 +1752,7 @@ class DenClientSessionTest {
 
         val closed = withTimeout(5_000) { listener.legClosedEvents.receive() }
         assertEquals(ALPHA.name, closed.first)
-        assertSame(failure, closed.second.rootCause())
+        assertSame(failure, closed.second?.rootCause())
 
         session.detach()
         assertEquals(1, listener.legClosed.size)

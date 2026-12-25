@@ -122,6 +122,11 @@ class DenTerminalRegistry(
     fun terminal(session: String): TerminalEmulator? = entries[session]?.terminal?.emulator
 
     @Synchronized
+    fun remove(session: String) {
+        entries.remove(session)?.terminal?.close()
+    }
+
+    @Synchronized
     fun clear() {
         val terminals = entries.values.map { it.terminal }
         entries.clear()

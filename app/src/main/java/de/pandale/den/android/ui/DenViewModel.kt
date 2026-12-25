@@ -317,7 +317,7 @@ class DenViewModel internal constructor(
                 }
             }
 
-            override fun onLegClosed(session: String, error: Throwable) {
+            override fun onLegClosed(session: String, error: Throwable?) {
                 if (isStale()) {
                     return
                 }
@@ -328,10 +328,41 @@ class DenViewModel internal constructor(
                     WorkspacePicker.isPicker(session)
                 ) {
                     backToWorkspaces()
-                } else {
-                    mutableState.update {
-                        it.copy(errorText = "Leg $session closed: ${error.describe()}")
+                    return
+                }
+                if (!attachedOrOverview) {
+                    if (error != null) {
+                        mutableState.update {
+                            it.copy(errorText = "Leg $session closed: ${error.describe()}")
+                        }
                     }
+                    return
+                }
+                val remainingTabs = current.tabs.filter { it.session != session }
+                val newSelected = if (current.selectedTab == session) {
+                    remainingTabs.firstOrNull()?.session
+                } else {
+                    current.selectedTab
+                }
+                terminals.remove(session)
+                mouseModes.retain(remainingTabs.map { it.session }.toSet())
+                mutableState.update {
+                    it.copy(
+                        tabs = remainingTabs,
+                        selectedTab = newSelected,
+                        outputText = newSelected?.let { sel ->
+                            buffers.snapshotText(sel, PREVIEW_BYTES)
+                        }.orEmpty(),
+                        mouseWheel = newSelected?.let { sel ->
+                            mouseModes.enabled(sel)
+                        } ?: false,
+                        errorText = error?.let { e ->
+                            "Leg $session closed: ${e.describe()}"
+                        },
+                    )
+                }
+                if (remainingTabs.isEmpty()) {
+                    backToWorkspaces()
                 }
             }
 
