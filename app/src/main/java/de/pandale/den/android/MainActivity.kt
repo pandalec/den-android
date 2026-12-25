@@ -1,9 +1,14 @@
 package de.pandale.den.android
 
+import android.app.Activity
+import android.content.IntentSender
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import de.pandale.den.android.ssh.KeyguardAgent
 import de.pandale.den.android.ssh.KeyguardKeyStore
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
@@ -17,6 +22,7 @@ import de.pandale.den.android.ui.DenViewModelFactory
 import de.pandale.den.android.ui.SharedPreferencesKnownHostStore
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 import de.pandale.den.android.ui.SharedPreferencesThemeStore
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val reconnectStore by lazy { SharedPreferencesReconnectStore(applicationContext) }
@@ -32,6 +38,19 @@ class MainActivity : ComponentActivity() {
             keyguardKeyStore = KeyguardKeyStore(applicationContext),
         )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
+    }
+
+    private val keyguardLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result: ActivityResult ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val keyId = data?.getStringExtra("key_id")
+            val description = data?.getStringExtra("key_description") ?: ""
+            if (keyId != null) {
+                viewModel.onKeyguardKeySelected(keyId, description)
+            }
+        }
     }
 
     private lateinit var reconnectLauncher: ReconnectLaunchController
@@ -51,6 +70,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         reconnectLauncher.onCreate()
+        lifecycleScope.launch {
+            viewModel.keyguardInteraction.collect { pendingIntent ->
+                try {
+                    keyguardLauncher.launch(
+                        androidx.activity.result.IntentSenderRequest.Builder(pendingIntent).build(),
+                    )
+                } catch (error: IntentSender.SendIntentException) {
+                    // PendingIntent is no longer valid
+                }
+            }
+        }
     }
 
     override fun onPause() {
