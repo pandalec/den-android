@@ -17,6 +17,8 @@ SUITES = [
     ("workflow-menu", f"{WORKFLOW}#overflowMenuListsAndRunsWorkspaceActions", 1),
     ("workflow-reconnect", f"{WORKFLOW}#reconnectPreservesIdentitiesAndTabs", 1),
     ("workflow-auto-reconnect", f"{WORKFLOW}#autoReconnectRestoresSelectedTabAfterActivityReload", 1),
+    ("workflow-recents-resume", f"{WORKFLOW}#staleRouteReconnectsAutomaticallyAfterRecents", 1),
+    ("workflow-lock-resume", f"{WORKFLOW}#staleRouteReconnectsAutomaticallyAfterLockUnlock", 1),
     ("reconnect-store", "de.pandale.den.android.DenReconnectStoreAcceptanceTest", 1),
     ("workflow-corrupt-reconnect", f"{WORKFLOW}#corruptAutoReconnectShowsErrorAndRetainsPayload", 1),
     ("workflow-theme", f"{WORKFLOW}#themeSelectionChangesColorsAndPersistsAfterActivityReload", 1),

@@ -65,6 +65,16 @@ open class DenEmulatorTestActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        viewModel.onHostPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onHostResume()
+    }
+
     protected open fun restoreOnCreate(): Boolean =
         intent.getBooleanExtra(EXTRA_RESTORE_ON_CREATE, false)
 

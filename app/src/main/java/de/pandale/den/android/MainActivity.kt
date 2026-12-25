@@ -47,6 +47,16 @@ class MainActivity : ComponentActivity() {
         reconnectLauncher.onCreate()
     }
 
+    override fun onPause() {
+        viewModel.onHostPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onHostResume()
+    }
+
     private fun connectToHost() {
         if (ConnectFormValidator.validate(viewModel.state.value.form.toInput()) is ConnectFormResult.Invalid) {
             viewModel.connect()

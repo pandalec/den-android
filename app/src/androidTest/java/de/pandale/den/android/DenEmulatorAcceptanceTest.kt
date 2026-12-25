@@ -1,6 +1,7 @@
 package de.pandale.den.android
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
@@ -11,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -324,6 +326,92 @@ class DenEmulatorAcceptanceTest {
             awaitState { it.page == DenPage.CONNECT && !it.busy }
             assertNull(preferences.getString(SharedPreferencesReconnectStore.REQUEST_KEY, null))
         } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun staleRouteReconnectsAutomaticallyAfterRecents() {
+        val workspace = "android-emulator-recents-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        val editorSession = "$workspace:editor"
+        var fixture: FixtureTransport? = null
+        try {
+            keyEvent("KEYCODE_WAKEUP")
+            shellCommand("wm dismiss-keyguard")
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            clickTab(attached.tabs.single { it.session == editorSession }.title)
+            awaitState { it.selectedTab == editorSession && !it.busy }
+            val previousEmulator = viewModel.terminalFor(editorSession)
+                ?: throw AssertionError("no termlib emulator for $editorSession")
+
+            globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            awaitActivityBackgrounded()
+            runBlocking { killRouteBridges(current) }
+            awaitState(30_000) { it.errorText?.startsWith("Route ") == true }
+            globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            Thread.sleep(1200)
+            shellCommand("input tap 160 300")
+            awaitActivityState(Lifecycle.State.RESUMED)
+
+            verifyAutomaticResume(editorSession, previousEmulator, "RECENTS_RESUME")
+            captureScreenshot("shot-recents-resume.png")
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun staleRouteReconnectsAutomaticallyAfterLockUnlock() {
+        val workspace = "android-emulator-lock-${System.currentTimeMillis()}"
+        val tabs = listOf("editor")
+        val editorSession = "$workspace:editor"
+        var fixture: FixtureTransport? = null
+        try {
+            keyEvent("KEYCODE_WAKEUP")
+            shellCommand("wm dismiss-keyguard")
+            awaitActivityState(Lifecycle.State.RESUMED)
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            val attached = awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            clickTab(attached.tabs.single { it.session == editorSession }.title)
+            awaitState { it.selectedTab == editorSession && !it.busy }
+            val previousEmulator = viewModel.terminalFor(editorSession)
+                ?: throw AssertionError("no termlib emulator for $editorSession")
+
+            globalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+            awaitActivityBackgrounded()
+            runBlocking { killRouteBridges(current) }
+            awaitState(30_000) { it.errorText?.startsWith("Route ") == true }
+            keyEvent("KEYCODE_WAKEUP")
+            shellCommand("wm dismiss-keyguard")
+            awaitActivityState(Lifecycle.State.RESUMED)
+
+            verifyAutomaticResume(editorSession, previousEmulator, "LOCK_RESUME")
+            captureScreenshot("shot-lock-resume.png")
+        } finally {
+            keyEvent("KEYCODE_WAKEUP")
+            shellCommand("wm dismiss-keyguard")
             cleanupAfterTest(fixture, workspace, tabs)
         }
     }
@@ -1207,6 +1295,67 @@ class DenEmulatorAcceptanceTest {
         }
         tab.performClick()
         composeRule.waitForIdle()
+    }
+
+    private fun shellCommand(command: String) {
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand(command)
+            .close()
+    }
+
+    private fun keyEvent(name: String) {
+        shellCommand("input keyevent $name")
+    }
+
+    private fun globalAction(action: Int) {
+        val performed = InstrumentationRegistry.getInstrumentation().uiAutomation
+            .performGlobalAction(action)
+        assertTrue("global action $action was not performed", performed)
+    }
+
+    private fun awaitActivityBackgrounded() {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (composeRule.activityRule.scenario.state == Lifecycle.State.RESUMED) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError("activity did not leave the resumed state")
+            }
+            Thread.sleep(50)
+        }
+    }
+
+    private fun awaitActivityState(expected: Lifecycle.State) {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (composeRule.activityRule.scenario.state != expected) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw AssertionError(
+                    "activity state ${composeRule.activityRule.scenario.state} did not become $expected",
+                )
+            }
+            Thread.sleep(50)
+        }
+    }
+
+    private suspend fun killRouteBridges(transport: FixtureTransport) {
+        val pattern = "[d]en route-bridge ${config.runtimeDir}/den-client-"
+        transport.exec(ShellQuote.command(listOf("pkill", "-f", pattern))).requireSuccess()
+    }
+
+    private fun verifyAutomaticResume(
+        editorSession: String,
+        previousEmulator: TerminalEmulator,
+        marker: String,
+    ) {
+        val restored = awaitState(90_000) {
+            it.page == DenPage.ATTACHED && !it.busy && it.selectedTab == editorSession &&
+                viewModel.terminalFor(editorSession) !== previousEmulator
+        }
+        assertNull(restored.errorText)
+        assertNull(restored.connectError)
+        val emulator = viewModel.terminalFor(editorSession)
+            ?: throw AssertionError("no resumed termlib emulator for $editorSession")
+        typeText(emulator, "printf '${marker}_%s\\n' OK")
+        emulator.dispatchKey(0, KEY_ENTER)
+        awaitState(30_000) { it.outputText.contains("${marker}_OK") }
     }
 
     private fun focusTerminal() {

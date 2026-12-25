@@ -484,6 +484,18 @@ class DenClientSession internal constructor(
         }
     }
 
+    suspend fun isRouteActive(routePath: String): Boolean = withLock {
+        val running = currentRoute ?: return@withLock false
+        if (closed || running.route.path != routePath ||
+            !running.requestsActive.get() || !running.job.isActive
+        ) {
+            return@withLock false
+        }
+        synchronized(running.monitor) {
+            !running.completed && !running.stopRequested
+        }
+    }
+
     suspend fun detach() = withLock {
         if (closed) {
             return@withLock

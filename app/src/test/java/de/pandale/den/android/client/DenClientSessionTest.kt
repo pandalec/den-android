@@ -1152,6 +1152,45 @@ class DenClientSessionTest {
     }
 
     @Test
+    fun routeActiveChecksIdentityAndSessionLifecycle() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        val route = session.createRoute()
+        assertFalse(session.isRouteActive(route.path))
+
+        session.takeover(WORKSPACE, route)
+
+        assertTrue(session.isRouteActive(route.path))
+        assertFalse(session.isRouteActive(ROUTE_TWO.path))
+
+        session.releaseWorkspace()
+        assertFalse(session.isRouteActive(route.path))
+
+        session.detach()
+        assertFalse(session.isRouteActive(route.path))
+    }
+
+    @Test(timeout = 20_000)
+    fun routeActiveBecomesFalseAfterRouteExit() = runSessionTest {
+        val transport = FakeTransport()
+        val listener = RecordingListener()
+        val session = newSession(transport, listener, nonceSequence(NONCE_ONE))
+        val route = session.createRoute()
+        session.takeover(WORKSPACE, route)
+        val bridge = transport.bridges.single()
+        withTimeout(10_000) {
+            hostHandshake(bridge)
+            assertTrue(session.isRouteActive(route.path))
+            bridge.closeHostOutput()
+            bridge.awaitEndpointOutputEof()
+            listener.routeClosedEvents.receive()
+        }
+
+        assertFalse(session.isRouteActive(route.path))
+        session.detach()
+    }
+
+    @Test
     fun reconnectStartsFreshRouteOnNewTransportAndCleansOldGeneration() = runSessionTest {
         val oldTransport = FakeTransport()
         val listener = RecordingListener()

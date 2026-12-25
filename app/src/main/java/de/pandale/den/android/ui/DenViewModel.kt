@@ -16,6 +16,7 @@ import de.pandale.den.android.ssh.SshHostKeyUnknownException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -115,6 +116,11 @@ class DenViewModel internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operationMutex = Mutex()
     private val lifecycleLock = Any()
+    private var hostResumeGeneration = 0L
+
+    @Volatile
+    private var hostResumed = false
+
     private val buffers = LegOutputBuffers(LEG_BUFFER_BYTES)
     private val mouseModes = TerminalMouseModeTracker()
     private val terminals = DenTerminalRegistry(
@@ -157,6 +163,20 @@ class DenViewModel internal constructor(
     private val terminalEvents = OrderedEventPump(scope, terminalEventGate, ::handleTerminalEvent)
 
     private fun nextGeneration(): Long = synchronized(lifecycleLock) { ++generationCounter }
+
+    private fun updateHostResume(resumed: Boolean): Long = synchronized(lifecycleLock) {
+        hostResumed = resumed
+        ++hostResumeGeneration
+    }
+
+    private fun isResumeTicketCurrent(
+        ticket: Long,
+        current: DenClientSession,
+        routePath: String,
+    ): Boolean = synchronized(lifecycleLock) {
+        !cleared && hostResumed && hostResumeGeneration == ticket && session === current &&
+            currentRoutePath == routePath
+    }
 
     private fun createListener(generation: Long): DenClientSessionListener =
         object : DenClientSessionListener {
@@ -778,81 +798,122 @@ class DenViewModel internal constructor(
         }
     }
 
-    fun reconnect() {
-        val current = session ?: return
-        val config = retainedConfig ?: return
-        launchOperation {
-            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
+    fun onHostPause() {
+        updateHostResume(false)
+    }
+
+    internal fun onHostResume(): Job? {
+        val ticket = updateHostResume(true)
+        val current = session ?: return null
+        val routePath = currentRoutePath ?: return null
+        if (retainedConfig == null) {
+            return null
+        }
+        return launchOperation {
+            if (!isResumeTicketCurrent(ticket, current, routePath) ||
+                mutableState.value.page != DenPage.ATTACHED
+            ) {
                 return@launchOperation
             }
-            var freshTransport: RouteBridgeTransport? = null
-            var handedOff = false
-            try {
-                val transport = transportFactory(config)
-                freshTransport = transport
-                val attached = current.reconnect(transport)
-                handedOff = true
-                attachPublicationGate()
-                mutableState.update { it.withAttached(attached) }
-                val saveFailure = saveReconnectStore(
-                    attached.plan.workspace,
-                    attached.selected.identity.name,
-                )
-                if (saveFailure != null) {
-                    mutableState.update {
-                        it.copy(errorText = "Could not save auto reconnect: $saveFailure")
-                    }
-                }
+            val active = try {
+                current.isRouteActive(routePath)
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: Throwable) {
-                val dead = try {
-                    current.state() == null
-                } catch (stateError: CancellationException) {
-                    throw stateError
-                } catch (stateError: Throwable) {
-                    true
+            } catch (_: Exception) {
+                false
+            }
+            if (active || !isResumeTicketCurrent(ticket, current, routePath)) {
+                return@launchOperation
+            }
+            reconnectCurrent(current)
+        }
+    }
+
+    fun reconnect(): Job? {
+        val current = session ?: return null
+        val routePath = currentRoutePath ?: return null
+        if (retainedConfig == null) {
+            return null
+        }
+        return launchOperation {
+            if (cleared || session !== current || currentRoutePath != routePath ||
+                mutableState.value.page != DenPage.ATTACHED
+            ) {
+                return@launchOperation
+            }
+            reconnectCurrent(current)
+        }
+    }
+
+    private suspend fun reconnectCurrent(current: DenClientSession) {
+        val config = retainedConfig ?: return
+        var freshTransport: RouteBridgeTransport? = null
+        var handedOff = false
+        try {
+            val transport = transportFactory(config)
+            freshTransport = transport
+            val attached = current.reconnect(transport)
+            handedOff = true
+            attachPublicationGate()
+            mutableState.update { it.withAttached(attached) }
+            val saveFailure = saveReconnectStore(
+                attached.plan.workspace,
+                attached.selected.identity.name,
+            )
+            if (saveFailure != null) {
+                mutableState.update {
+                    it.copy(errorText = "Could not save auto reconnect: $saveFailure")
                 }
-                if (dead) {
-                    synchronized(lifecycleLock) {
-                        if (session === current) {
-                            session = null
-                            retainedConfig = null
-                            activeGeneration = 0L
-                        }
-                    }
-                    currentRoutePath = null
-                    buffers.clear()
-                    val clearFailure = clearReconnectStore()
-                    mutableState.update {
-                        it.copy(
-                            page = DenPage.CONNECT,
-                            workspaces = emptyList(),
-                            workspace = null,
-                            attachedCount = 0,
-                            tabs = emptyList(),
-                            selectedTab = null,
-                            outputText = "",
-                            connectError = "Reconnect failed and the session closed: ${error.describe()}" +
-                                clearFailure?.let { failure -> "; could not clear auto reconnect: $failure" }.orEmpty(),
-                        )
-                    }
-                    clearTerminals()
-                } else {
-                    mutableState.update {
-                        it.copy(errorText = "Reconnect failed: ${error.describe()}")
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val dead = try {
+                current.state() == null
+            } catch (stateError: CancellationException) {
+                throw stateError
+            } catch (stateError: Throwable) {
+                true
+            }
+            if (dead) {
+                synchronized(lifecycleLock) {
+                    if (session === current) {
+                        session = null
+                        retainedConfig = null
+                        activeGeneration = 0L
                     }
                 }
-            } finally {
-                val unhanded = freshTransport
-                if (unhanded != null && !handedOff) {
-                    withContext(NonCancellable) {
-                        try {
-                            unhanded.close()
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (closeError: Throwable) {
-                        }
+                currentRoutePath = null
+                buffers.clear()
+                val clearFailure = clearReconnectStore()
+                mutableState.update {
+                    it.copy(
+                        page = DenPage.CONNECT,
+                        workspaces = emptyList(),
+                        workspace = null,
+                        attachedCount = 0,
+                        tabs = emptyList(),
+                        selectedTab = null,
+                        outputText = "",
+                        connectError = "Reconnect failed and the session closed: ${error.describe()}" +
+                            clearFailure?.let { failure -> "; could not clear auto reconnect: $failure" }.orEmpty(),
+                    )
+                }
+                clearTerminals()
+            } else {
+                mutableState.update {
+                    it.copy(errorText = "Reconnect failed: ${error.describe()}")
+                }
+            }
+        } finally {
+            val unhanded = freshTransport
+            if (unhanded != null && !handedOff) {
+                withContext(NonCancellable) {
+                    try {
+                        unhanded.close()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (closeError: Throwable) {
                     }
                 }
             }
@@ -1097,7 +1158,7 @@ class DenViewModel internal constructor(
         }
     }
 
-    private fun launchOperation(block: suspend () -> Unit) {
+    private fun launchOperation(block: suspend () -> Unit): Job =
         scope.launch {
             operationMutex.withLock {
                 mutableState.update { it.copy(busy = true) }
@@ -1108,7 +1169,6 @@ class DenViewModel internal constructor(
                 }
             }
         }
-    }
 
     private fun DenUiState.withAttached(attached: ControllerState): DenUiState {
         mouseModes.retain(attached.legs.map { it.identity.name }.toSet())

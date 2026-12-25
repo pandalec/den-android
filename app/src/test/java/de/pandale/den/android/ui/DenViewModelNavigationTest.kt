@@ -26,6 +26,7 @@ import org.connectbot.terminal.TerminalDimensions
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,9 +75,15 @@ private class NavBridge : RouteBridge {
 
     override val input: InputStream = endpointInput
     override val output: OutputStream = endpointOutput
+    private val exit = CompletableDeferred<Int>()
     var closed = false
 
-    override suspend fun awaitExit(): Int = 0
+    override suspend fun awaitExit(): Int = exit.await()
+
+    fun finish(exitCode: Int = 0) {
+        closeQuietly(hostOutput)
+        exit.complete(exitCode)
+    }
 
     override fun close() {
         if (closed) return
@@ -104,6 +111,8 @@ private class NavTransport : RouteBridgeTransport {
     var failRoute = false
     var modeHistory: ByteArray = byteArrayOf()
     var eagerOutput: ByteArray? = null
+    var routeStarted: CompletableDeferred<Unit>? = null
+    var routeGate: CompletableDeferred<Unit>? = null
 
     override suspend fun exec(command: String): CommandResult {
         if (failList && command == DenCommand.list()) {
@@ -133,6 +142,8 @@ private class NavTransport : RouteBridgeTransport {
         if (failRoute) {
             throw IllegalStateException("route failure")
         }
+        routeStarted?.complete(Unit)
+        routeGate?.await()
         return NavBridge().also { bridges += it }
     }
 
@@ -537,6 +548,160 @@ class DenViewModelNavigationTest {
             assertArrayEquals(keyboardInput, leg.inputs.single())
         } finally {
             viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun healthyHostResumeKeepsCurrentRoute() = runBlocking {
+        val first = NavTransport()
+        val second = NavTransport()
+        var transportCount = 0
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            first,
+            transportFactory = { if (transportCount++ == 0) first else second },
+        )
+        try {
+            attachWorkspace(target)
+
+            target.onHostPause()
+            val resume = target.onHostResume()
+
+            assertNotNull(resume)
+            resume!!.join()
+            assertEquals(1, transportCount)
+            assertEquals(1, first.bridges.size)
+            assertTrue(second.bridges.isEmpty())
+            assertFalse(target.state.value.busy)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun staleRouteReconnectsOnceOnHostResume() = runBlocking {
+        val first = NavTransport()
+        val second = NavTransport()
+        var transportCount = 0
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            first,
+            transportFactory = {
+                when (transportCount++) {
+                    0 -> first
+                    else -> second
+                }
+            },
+        )
+        try {
+            attachWorkspace(target)
+            first.bridges.single().finish()
+            awaitUntil(target) { it.errorText?.startsWith("Route ") == true }
+
+            target.onHostPause()
+            val resume = target.onHostResume()
+
+            assertNotNull(resume)
+            resume!!.join()
+            val restored = awaitUntil(target) {
+                second.legs.isNotEmpty() && it.page == DenPage.ATTACHED && !it.busy
+            }
+            assertEquals(2, transportCount)
+            assertEquals(1, second.bridges.size)
+            assertNull(restored.errorText)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun manualReconnectQueuedBehindResumeDoesNotCreateThirdTransport() = runBlocking {
+        val first = NavTransport()
+        val second = NavTransport()
+        val third = NavTransport()
+        val routeStarted = CompletableDeferred<Unit>()
+        val routeGate = CompletableDeferred<Unit>()
+        var transportCount = 0
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            first,
+            transportFactory = {
+                when (transportCount++) {
+                    0 -> first
+                    1 -> second
+                    else -> third
+                }
+            },
+        )
+        try {
+            attachWorkspace(target)
+            first.bridges.single().finish()
+            awaitUntil(target) { it.errorText?.startsWith("Route ") == true }
+            second.routeStarted = routeStarted
+            second.routeGate = routeGate
+
+            target.onHostPause()
+            val automatic = target.onHostResume()
+            assertNotNull(automatic)
+            withTimeout(5_000) { routeStarted.await() }
+            val manual = target.reconnect()
+            assertNotNull(manual)
+            routeGate.complete(Unit)
+            automatic!!.join()
+            manual!!.join()
+
+            awaitUntil(target) { second.legs.isNotEmpty() && !it.busy }
+            assertEquals(2, transportCount)
+            assertEquals(1, second.bridges.size)
+            assertTrue(third.bridges.isEmpty())
+            assertTrue(third.legs.isEmpty())
+        } finally {
+            routeGate.complete(Unit)
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun hostResumeDuringColdRestoreDoesNotDuplicateAttach() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val publicationStarted = CompletableDeferred<Unit>()
+        val releasePublication = CompletableDeferred<Unit>()
+        val second = viewModel(
+            secondStore,
+            transport,
+            reconnectStore,
+            attachPublicationGate = {
+                publicationStarted.complete(Unit)
+                releasePublication.await()
+            },
+        )
+        try {
+            attachWorkspace(first)
+            val request = reconnectStore.load()
+            assertNotNull(request)
+            firstStore.clear()
+
+            second.restoreReconnect(requireNotNull(request))
+            withTimeout(5_000) { publicationStarted.await() }
+            assertNull(second.onHostResume())
+            releasePublication.complete(Unit)
+
+            val restored = awaitUntil(second) {
+                it.page == DenPage.ATTACHED && !it.busy
+            }
+            assertEquals(WORKSPACE, restored.workspace)
+            assertEquals(2, transport.bridges.size)
+        } finally {
+            releasePublication.complete(Unit)
+            firstStore.clear()
+            secondStore.clear()
         }
     }
 
