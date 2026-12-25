@@ -74,7 +74,7 @@ class KeyguardAgent(private val context: Context) {
         val intent = Intent(SERVICE_INTENT)
         val resolved = context.packageManager.queryIntentServices(intent, 0)
         if (resolved.isEmpty()) {
-            throw KeyguardException("No SSH authentication service available. Install Keyguard or OpenKeychain.")
+            throw KeyguardException("No SSH key vault app found. Install Keyguard (Bitwarden client) from Google Play.")
         }
         val serviceInfo = resolved.first()
         intent.setClassName(serviceInfo.serviceInfo.packageName, serviceInfo.serviceInfo.name)
