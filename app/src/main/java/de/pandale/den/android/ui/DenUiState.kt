@@ -4,6 +4,7 @@ enum class DenPage {
     CONNECT,
     WORKSPACES,
     ATTACHED,
+    TAB_OVERVIEW,
     SETTINGS,
 }
 

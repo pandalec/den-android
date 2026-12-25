@@ -12,7 +12,7 @@ object DenCommand {
 
     fun tools(): String = ShellQuote.command(listOf("den", "tools", "--json"))
 
-    fun hostname(): String = ShellQuote.command(listOf("hostname"))
+    fun hostname(): String = ShellQuote.command(listOf("sh", "-c", "hostname"))
 
     fun toolTab(tool: String, directory: String, workspace: String, fromSession: String): String {
         require(tool.isNotBlank() && tool.none { it.isISOControl() }) { "Invalid tool name" }

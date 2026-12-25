@@ -322,7 +322,9 @@ class DenViewModel internal constructor(
                     return
                 }
                 val current = mutableState.value
-                if (current.page == DenPage.ATTACHED && current.workspace == session &&
+                val attachedOrOverview = current.page == DenPage.ATTACHED ||
+                    current.page == DenPage.TAB_OVERVIEW
+                if (attachedOrOverview && current.workspace == session &&
                     WorkspacePicker.isPicker(session)
                 ) {
                     backToWorkspaces()
@@ -339,7 +341,7 @@ class DenViewModel internal constructor(
                 }
                 val selected = state.selected.identity.name
                 mutableState.update { current ->
-                    if (current.page != DenPage.ATTACHED) {
+                    if (current.page != DenPage.ATTACHED && current.page != DenPage.TAB_OVERVIEW) {
                         current
                     } else {
                         current.copy(
@@ -354,7 +356,9 @@ class DenViewModel internal constructor(
                         )
                     }
                 }
-                if (mutableState.value.page == DenPage.ATTACHED) {
+                if (mutableState.value.page == DenPage.ATTACHED ||
+                    mutableState.value.page == DenPage.TAB_OVERVIEW
+                ) {
                     val saveFailure = saveReconnectStore(state.plan.workspace, selected)
                     if (saveFailure != null) {
                         mutableState.update {
@@ -364,6 +368,24 @@ class DenViewModel internal constructor(
                 }
             }
         }
+
+    fun openTabOverview() {
+        if (cleared || mutableState.value.busy || mutableState.value.page != DenPage.ATTACHED) {
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.TAB_OVERVIEW) }
+    }
+
+    fun closeTabOverview() {
+        if (cleared || mutableState.value.page != DenPage.TAB_OVERVIEW) {
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.ATTACHED) }
+    }
+
+    fun dismissError() {
+        mutableState.update { it.copy(errorText = null) }
+    }
 
     fun onThemeChange(theme: DenTheme) {
         if (cleared) {
@@ -1112,17 +1134,23 @@ class DenViewModel internal constructor(
 
     fun selectTab(sessionName: String) {
         val current = session ?: return
-        if (mutableState.value.selectedTab == sessionName) {
+        if (mutableState.value.selectedTab == sessionName &&
+            mutableState.value.page != DenPage.TAB_OVERVIEW
+        ) {
             return
         }
         launchOperation {
-            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
+            val page = mutableState.value.page
+            if (cleared || session !== current ||
+                (page != DenPage.ATTACHED && page != DenPage.TAB_OVERVIEW)
+            ) {
                 return@launchOperation
             }
             try {
                 val tab = current.select(sessionName)
                 mutableState.update {
                     it.copy(
+                        page = DenPage.ATTACHED,
                         selectedTab = tab.identity.name,
                         outputText = buffers.snapshotText(tab.identity.name, PREVIEW_BYTES),
                         mouseWheel = mouseModes.enabled(tab.identity.name),
@@ -1274,7 +1302,10 @@ class DenViewModel internal constructor(
     fun backToWorkspaces() {
         val current = session ?: return
         launchOperation {
-            if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
+            val page = mutableState.value.page
+            if (cleared || session !== current ||
+                (page != DenPage.ATTACHED && page != DenPage.TAB_OVERVIEW)
+            ) {
                 return@launchOperation
             }
             val picker = WorkspacePicker.isPicker(mutableState.value.workspace.orEmpty())

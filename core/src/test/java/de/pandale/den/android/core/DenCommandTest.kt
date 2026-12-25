@@ -17,7 +17,7 @@ class DenCommandTest {
         assertEquals("'den' 'list' '--json'", DenCommand.list())
         assertEquals("'den' 'ping' '--json'", DenCommand.ping())
         assertEquals("'den' 'tools' '--json'", DenCommand.tools())
-        assertEquals("'hostname'", DenCommand.hostname())
+        assertEquals("'sh' '-c' 'hostname'", DenCommand.hostname())
         assertEquals("'den' 'clipboard' 'image/png'", DenCommand.clipboard("image/png"))
         assertEquals(
             "'env' 'DEN_SESSION=workspace-one:editor' 'DEN_WORKSPACE=workspace-one' " +

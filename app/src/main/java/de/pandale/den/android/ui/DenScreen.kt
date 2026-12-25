@@ -50,10 +50,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -88,7 +89,33 @@ import org.connectbot.terminal.Terminal
 @Composable
 fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connect) {
     val state by viewModel.state.collectAsState()
-    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+    val snackbarHostState = remember { SnackbarHostState() }
+    val dismissLabel = stringResource(R.string.error_dismiss)
+
+    LaunchedEffect(state.errorText) {
+        val message = state.errorText
+        if (message != null) {
+            snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = dismissLabel,
+                withDismissAction = true,
+            )
+            viewModel.dismissError()
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        },
+    ) { innerPadding ->
         val pageModifier = if (state.page == DenPage.ATTACHED) {
             Modifier
         } else {
@@ -98,6 +125,7 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
             DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier, onConnect)
             DenPage.WORKSPACES -> WorkspacesPage(state, viewModel, pageModifier)
             DenPage.ATTACHED -> AttachedPage(state, viewModel, pageModifier)
+            DenPage.TAB_OVERVIEW -> TabOverviewPage(state, viewModel, pageModifier)
             DenPage.SETTINGS -> SettingsPage(state, viewModel, pageModifier)
         }
     }
@@ -650,21 +678,6 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                     )
                 }
             }
-            val notice = state.errorText
-            if (notice != null) {
-                Text(
-                    text = notice,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
         }
         if (imeVisible) {
             ExtraKeysRow(viewModel)
@@ -749,16 +762,10 @@ private fun AttachedTab(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TabOverviewButton(state: DenUiState, viewModel: DenViewModel) {
-    var expanded by remember { mutableStateOf(false) }
-    val sheetState = rememberBottomSheetState(
-        SheetValue.Hidden,
-        setOf(SheetValue.Hidden, SheetValue.Expanded),
-    )
     IconButton(
-        onClick = { expanded = true },
+        onClick = viewModel::openTabOverview,
         enabled = !state.busy,
     ) {
         Icon(
@@ -766,83 +773,81 @@ private fun TabOverviewButton(state: DenUiState, viewModel: DenViewModel) {
             contentDescription = stringResource(R.string.tab_overview),
         )
     }
-    if (expanded) {
-        ModalBottomSheet(
-            onDismissRequest = { expanded = false },
-            sheetState = sheetState,
+}
+
+@Composable
+private fun TabOverviewPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.tab_overview_title),
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = viewModel::closeTabOverview) {
+                Text(stringResource(R.string.settings_back))
+            }
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 140.dp),
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.tab_overview_title),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 140.dp),
+            items(state.tabs.size) { index ->
+                val tab = state.tabs[index]
+                val selected = tab.session == state.selectedTab
+                val openDescription = stringResource(R.string.tab_overview_open, tab.title)
+                Card(
+                    onClick = { viewModel.selectTab(tab.session) },
+                    enabled = !state.busy,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 480.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .height(120.dp)
+                        .semantics { contentDescription = openDescription },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    ),
                 ) {
-                    items(state.tabs.size) { index ->
-                        val tab = state.tabs[index]
-                        val selected = tab.session == state.selectedTab
-                        val openDescription = stringResource(R.string.tab_overview_open, tab.title)
-                        Card(
-                            onClick = {
-                                expanded = false
-                                viewModel.selectTab(tab.session)
-                            },
-                            enabled = !state.busy,
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp),
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(104.dp)
-                                .semantics { contentDescription = openDescription },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                            ),
+                                .align(Alignment.CenterStart)
+                                .padding(end = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(12.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .padding(end = 24.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = tab.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = tab.session,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = stringResource(R.string.tab_overview_selected),
-                                        modifier = Modifier.align(Alignment.TopEnd),
-                                    )
-                                }
-                            }
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = tab.session,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = stringResource(R.string.tab_overview_selected),
+                                modifier = Modifier.align(Alignment.TopEnd),
+                            )
                         }
                     }
                 }

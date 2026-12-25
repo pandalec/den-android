@@ -475,12 +475,7 @@ class DenClientSession internal constructor(
             }?.cwd ?: rows.firstOrNull {
                 it.host == null && it.workspace == workspace && !it.cwd.isNullOrBlank()
             }?.cwd ?: throw IllegalStateException("No local directory is known for $workspace")
-            val hostname = source.exec(DenCommand.hostname()).requireSuccess().stdout.trim()
-            require(hostname.isNotBlank() && hostname.none { it.isISOControl() }) {
-                "remote hostname is invalid"
-            }
-            val directory = DenListJson.localDirectory(cwd, hostname)
-                ?: throw IllegalStateException("No local directory is known for $workspace")
+            val directory = resolveLocalDirectory(source, cwd, workspace)
             val command = DenCommand.toolTab(tool, directory, workspace, fromSession)
             Triple(source, state.route.path, command)
         }
@@ -493,6 +488,28 @@ class DenClientSession internal constructor(
             }
             controller.state() ?: throw IllegalStateException("no workspace attached")
         }
+    }
+
+    private suspend fun resolveLocalDirectory(
+        source: RouteBridgeTransport,
+        cwd: String,
+        workspace: String,
+    ): String {
+        if (cwd.startsWith('/')) {
+            return cwd
+        }
+        if (cwd.startsWith("file:///")) {
+            return cwd.substring("file://".length)
+        }
+        if (!cwd.startsWith("file://")) {
+            throw IllegalStateException("No local directory is known for $workspace")
+        }
+        val hostname = source.exec(DenCommand.hostname()).requireSuccess().stdout.trim()
+        require(hostname.isNotBlank() && hostname.none { it.isISOControl() }) {
+            "remote hostname is invalid"
+        }
+        return DenListJson.localDirectory(cwd, hostname)
+            ?: throw IllegalStateException("No local directory is known for $workspace")
     }
 
     private suspend fun openWorkspaceFromPicker(

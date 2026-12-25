@@ -72,4 +72,5 @@
     <string name="tools_error">Could not list tools: %1$s</string>
     <string name="tools_close">Close</string>
     <string name="busy">Working...</string>
+    <string name="error_dismiss">Dismiss</string>
 </resources>
