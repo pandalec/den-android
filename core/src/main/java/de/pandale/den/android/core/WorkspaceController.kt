@@ -4,15 +4,20 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val LEGACY_CLEANUP_TIMEOUT_MS = 5_000L
+private const val CREATE_WORKSPACE_TIMEOUT_MS = 10_000L
+private const val PICKER_HANDOFF_TIMEOUT_MS = 12_000L
+private const val PICKER_READY_TIMEOUT_MS = 10_000L
 
 data class CommandResult(
     val command: String,
@@ -38,6 +43,7 @@ interface AttachLeg {
         get() = byteArrayOf()
     suspend fun writeInput(data: ByteArray)
     suspend fun resize(widthChars: Int, heightRows: Int, widthPixels: Int, heightPixels: Int): Boolean
+    suspend fun awaitReady() = Unit
     suspend fun close()
 }
 
@@ -46,6 +52,7 @@ interface WorkspaceTransport {
         get() = false
     suspend fun exec(command: String): CommandResult
     suspend fun attach(command: String, identity: SessionIdentity): AttachLeg
+    suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg = attach(command, identity)
     suspend fun close()
 }
 
@@ -61,7 +68,16 @@ data class ControllerState(
 
 class WorkspaceController(
     private var transport: WorkspaceTransport,
+    private val pickerHandoffTimeoutMs: Long = PICKER_HANDOFF_TIMEOUT_MS,
+    private val cleanupTimeoutMs: Long = LEGACY_CLEANUP_TIMEOUT_MS,
+    private val pickerReadyTimeoutMs: Long = PICKER_READY_TIMEOUT_MS,
 ) {
+    init {
+        require(pickerHandoffTimeoutMs > 0)
+        require(cleanupTimeoutMs > 0)
+        require(pickerReadyTimeoutMs > 0)
+    }
+
     private val mutex = Mutex()
     private var currentPlan: WorkspaceAttach? = null
     private var currentSelection: RenderTab? = null
@@ -74,6 +90,27 @@ class WorkspaceController(
         check(!closed) { "controller is closed; create a new controller for a new transport" }
         val snapshot = readSnapshot()
         AttachPlan.all(snapshot.rows, snapshot.zmxNames)
+    }
+
+    suspend fun openPicker(workspace: String, route: ViewerRoute): ControllerState = withLock {
+        check(!closed) { "controller is closed; create a new controller for a new transport" }
+        check(currentPlan == null && currentRoute == null && attempted.isEmpty() && legs.isEmpty()) {
+            "workspace already attached"
+        }
+        WorkspacePicker.requireValid(workspace)
+        currentRoute = route
+        val identity = WorkspacePicker.identity(workspace)
+        try {
+            transport.exec(DenCommand.fzfAvailable()).requireSuccess()
+            attempted += identity
+            legs += attachPickerLeg(transport, DenCommand.attachSession(workspace, route), identity)
+            currentPlan = WorkspacePicker.plan(workspace)
+            currentSelection = checkNotNull(currentPlan).selected()
+            stateLocked()
+        } catch (error: Throwable) {
+            withContext(NonCancellable) { compensate(workspace, route, error) }
+            throw error
+        }
     }
 
     suspend fun takeover(workspace: String, route: ViewerRoute): ControllerState = withLock {
@@ -113,6 +150,15 @@ class WorkspaceController(
         check(workspace == previous.workspace) { "workspace does not match the attached plan" }
         check(route.path != previousRoute.path) { "reconnect requires a fresh route" }
         check(newTransport !== transport) { "reconnect requires a new transport" }
+        if (WorkspacePicker.isPicker(previous.workspace)) {
+            return@withLock reconnectPicker(
+                previous,
+                previousRoute,
+                previousSelection,
+                route,
+                newTransport,
+            )
+        }
         val fresh = try {
             val snapshot = readSnapshot(newTransport, requireAttachReady = true)
             AttachPlan.validateReconnect(previous, snapshot.rows, snapshot.zmxNames)
@@ -129,7 +175,7 @@ class WorkspaceController(
         transport = newTransport
         withContext(NonCancellable) {
             try {
-                withTimeoutOrNull(LEGACY_CLEANUP_TIMEOUT_MS) {
+                withTimeoutOrNull(cleanupTimeoutMs) {
                     closeLegacy(oldLegs, oldTransport, attempted, previousRoute)
                 }
             } finally {
@@ -163,6 +209,57 @@ class WorkspaceController(
             stateLocked()
         } catch (error: Throwable) {
             withContext(NonCancellable) { compensate(workspace, route, error) }
+            throw error
+        }
+    }
+
+    private suspend fun reconnectPicker(
+        previous: WorkspaceAttach,
+        previousRoute: ViewerRoute,
+        previousSelection: String?,
+        route: ViewerRoute,
+        newTransport: WorkspaceTransport,
+    ): ControllerState {
+        try {
+            newTransport.exec(DenCommand.fzfAvailable()).requireSuccess()
+        } catch (error: Throwable) {
+            try {
+                newTransport.close()
+            } catch (closeError: Throwable) {
+                suppress(error, closeError)
+            }
+            throw error
+        }
+        val oldLegs = legs
+        val oldTransport = transport
+        transport = newTransport
+        withContext(NonCancellable) {
+            try {
+                withTimeoutOrNull(cleanupTimeoutMs) {
+                    closeLegacy(oldLegs, oldTransport, attempted, previousRoute)
+                }
+            } finally {
+                try {
+                    oldTransport.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        reset()
+        currentRoute = route
+        val identity = WorkspacePicker.identity(previous.workspace)
+        return try {
+            attempted += identity
+            legs += attachPickerLeg(
+                transport,
+                DenCommand.attachSession(identity.name, route),
+                identity,
+            )
+            currentPlan = previous
+            currentSelection = previous.selected(previousSelection)
+            stateLocked()
+        } catch (error: Throwable) {
+            withContext(NonCancellable) { compensate(previous.workspace, route, error) }
             throw error
         }
     }
@@ -223,6 +320,75 @@ class WorkspaceController(
         currentPlan = fresh
         currentSelection = fresh.selected(session)
         stateLocked()
+    }
+
+    suspend fun openWorkspaceFromPicker(
+        workspace: String,
+        members: List<String>,
+        from: String?,
+    ): ControllerState = withLock {
+        check(!closed) { "controller is closed; create a new controller for a new transport" }
+        val previous = currentPlan ?: throw IllegalStateException("no workspace attached")
+        val previousRoute = checkNotNull(currentRoute)
+        check(WorkspacePicker.isPicker(previous.workspace)) { "active workspace is not a picker" }
+        check(from == previous.workspace) { "open-workspace did not come from the active picker" }
+        SessionName.requireValid(workspace)
+        require(members.isNotEmpty()) { "workspace has no members" }
+        require(members.size == members.toSet().size) { "workspace members are duplicated" }
+        require(members.all { it == workspace || it.startsWith("$workspace:") }) {
+            "workspace member has a different workspace"
+        }
+        val previousAttempted = attempted
+        val newLegs = mutableListOf<AttachLeg>()
+        val attemptedNew = mutableListOf<SessionIdentity>()
+        withTimeout(pickerHandoffTimeoutMs) {
+            try {
+                for (member in members) {
+                    SessionName.requireValid(member)
+                    val pendingIdentity = SessionIdentity(member, 1, 1)
+                    attemptedNew += pendingIdentity
+                    newLegs += transport.attachSession(
+                        DenCommand.attachSession(member, previousRoute),
+                        pendingIdentity,
+                    )
+                }
+                val fresh = readCreatedWorkspace(workspace, members)
+                val selection = fresh.selected(members.first())
+                val readyLegs = fresh.legs.map { identity ->
+                    val leg = newLegs[members.indexOf(identity.name)]
+                    identifiedLeg(leg, identity, readModeHistory(transport, identity))
+                }
+                legs = readyLegs
+                attempted = (fresh.legs + previousAttempted).distinct()
+                currentPlan = fresh
+                currentSelection = selection
+                stateLocked()
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(cleanupTimeoutMs) {
+                        for (leg in newLegs.asReversed()) {
+                            try {
+                                leg.close()
+                            } catch (cleanupError: CancellationException) {
+                                throw cleanupError
+                            } catch (cleanupError: Throwable) {
+                                suppress(error, cleanupError)
+                            }
+                        }
+                        for (identity in attemptedNew.asReversed()) {
+                            try {
+                                transport.exec(DenCommand.detachViewer(identity.name, previousRoute)).requireSuccess()
+                            } catch (cleanupError: CancellationException) {
+                                throw cleanupError
+                            } catch (cleanupError: Throwable) {
+                                suppress(error, cleanupError)
+                            }
+                        }
+                    }
+                }
+                throw error
+            }
+        }
     }
 
     suspend fun state(): ControllerState? = withLock {
@@ -299,18 +465,24 @@ class WorkspaceController(
         failure?.let { throw it }
     }
 
+    private suspend fun closeLegsOnly(legs: List<AttachLeg>) {
+        for (leg in legs.asReversed()) {
+            try {
+                leg.close()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private suspend fun closeLegacy(
         legs: List<AttachLeg>,
         transport: WorkspaceTransport,
         identities: List<SessionIdentity>,
         route: ViewerRoute,
     ) {
-        for (leg in legs.asReversed()) {
-            try {
-                leg.close()
-            } catch (_: Throwable) {
-            }
-        }
+        closeLegsOnly(legs)
         for (identity in identities.asReversed()) {
             try {
                 transport.exec(DenCommand.detachViewer(identity.name, route)).requireSuccess()
@@ -319,15 +491,49 @@ class WorkspaceController(
         }
     }
 
-    private suspend fun attachLeg(
+    private suspend fun attachPickerLeg(
         transport: WorkspaceTransport,
         command: String,
         identity: SessionIdentity,
     ): AttachLeg {
-        if (!transport.supportsModeHistory) {
-            return transport.attach(command, identity)
+        val leg = transport.attachSession(command, identity)
+        try {
+            withTimeout(pickerReadyTimeoutMs) {
+                leg.awaitReady()
+                awaitPickerSession(transport, identity.name)
+            }
+            return leg
+        } catch (error: Throwable) {
+            try {
+                leg.close()
+            } catch (closeError: Throwable) {
+                suppress(error, closeError)
+            }
+            throw error
         }
-        val history = try {
+    }
+
+    private suspend fun awaitPickerSession(
+        transport: WorkspaceTransport,
+        name: String,
+    ) {
+        while (true) {
+            val snapshot = readSnapshot(transport)
+            if (snapshot.rows.any { it.name == name && it.host == null } && name in snapshot.zmxNames) {
+                return
+            }
+            delay(50)
+        }
+    }
+
+    private suspend fun readModeHistory(
+        transport: WorkspaceTransport,
+        identity: SessionIdentity,
+    ): ByteArray {
+        if (!transport.supportsModeHistory) {
+            return byteArrayOf()
+        }
+        return try {
             coroutineScope {
                 transport.exec(DenCommand.zmxHistory(identity.name)).requireSuccess().stdout.toByteArray()
             }
@@ -341,13 +547,30 @@ class WorkspaceController(
         } catch (_: Exception) {
             byteArrayOf()
         }
-        val leg = transport.attach(command, identity)
-        if (history.isEmpty()) {
+    }
+
+    private fun identifiedLeg(
+        leg: AttachLeg,
+        identity: SessionIdentity,
+        history: ByteArray,
+    ): AttachLeg {
+        if (leg.identity == identity && history.isEmpty()) {
             return leg
         }
         return object : AttachLeg by leg {
+            override val identity: SessionIdentity = identity
             override val modeHistory: ByteArray = history
         }
+    }
+
+    private suspend fun attachLeg(
+        transport: WorkspaceTransport,
+        command: String,
+        identity: SessionIdentity,
+    ): AttachLeg {
+        val history = readModeHistory(transport, identity)
+        val leg = transport.attach(command, identity)
+        return identifiedLeg(leg, identity, history)
     }
 
     private suspend fun compensate(workspace: String, route: ViewerRoute, cause: Throwable) {
@@ -366,10 +589,12 @@ class WorkspaceController(
                 suppress(cause, error)
             }
         }
-        try {
-            transport.exec(DenCommand.focus(workspace)).requireSuccess()
-        } catch (error: Throwable) {
-            suppress(cause, error)
+        if (!WorkspacePicker.isPicker(workspace)) {
+            try {
+                transport.exec(DenCommand.focus(workspace)).requireSuccess()
+            } catch (error: Throwable) {
+                suppress(cause, error)
+            }
         }
         try {
             transport.close()
@@ -377,6 +602,34 @@ class WorkspaceController(
             suppress(cause, error)
         }
         reset()
+    }
+
+    private suspend fun readCreatedWorkspace(
+        workspace: String,
+        members: List<String>,
+    ): WorkspaceAttach {
+        val deadline = System.nanoTime() + CREATE_WORKSPACE_TIMEOUT_MS * 1_000_000L
+        var lastError: Exception? = null
+        while (true) {
+            try {
+                val snapshot = readSnapshot()
+                val fresh = AttachPlan.forWorkspace(snapshot.rows, snapshot.zmxNames, workspace)
+                if (fresh.legs.map { it.name }.toSet() == members.toSet()) {
+                    return fresh
+                }
+                lastError = IllegalStateException("workspace members changed during attach")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                lastError = error
+            }
+            if (System.nanoTime() >= deadline) {
+                val failure = IllegalStateException("workspace did not appear after attach: $workspace")
+                lastError.let { failure.addSuppressed(it) }
+                throw failure
+            }
+            delay(50)
+        }
     }
 
     private suspend fun readSnapshot(

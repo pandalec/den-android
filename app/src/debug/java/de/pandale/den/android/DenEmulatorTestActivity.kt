@@ -124,6 +124,10 @@ private class PrefixedRouteBridgeTransport(
         return delegate.attach(prefix + command, identity)
     }
 
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg {
+        return delegate.attachSession(prefix + command, identity)
+    }
+
     override suspend fun openRouteBridge(command: String): RouteBridge {
         return delegate.openRouteBridge(prefix + command)
     }

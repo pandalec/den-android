@@ -9,8 +9,10 @@ import de.pandale.den.android.core.AttachLeg
 import de.pandale.den.android.core.CommandResult
 import de.pandale.den.android.core.DenCommand
 import de.pandale.den.android.core.SessionIdentity
+import de.pandale.den.android.core.WorkspacePicker
 import de.pandale.den.android.ssh.InMemoryDenHostKeyStore
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PipedInputStream
@@ -113,6 +115,8 @@ private class NavTransport : RouteBridgeTransport {
     var eagerOutput: ByteArray? = null
     var routeStarted: CompletableDeferred<Unit>? = null
     var routeGate: CompletableDeferred<Unit>? = null
+    private var rowsText = ROWS
+    private var zmxText = ZMX
 
     override suspend fun exec(command: String): CommandResult {
         if (failList && command == DenCommand.list()) {
@@ -123,8 +127,8 @@ private class NavTransport : RouteBridgeTransport {
         }
         val stdout = when {
             command == DenCommand.ping() -> PING
-            command == DenCommand.list() -> ROWS
-            command == DenCommand.zmxList() -> ZMX
+            command == DenCommand.list() -> rowsText
+            command == DenCommand.zmxList() -> zmxText
             command.startsWith("'sh' '-c'") -> "/run/user/1000/den"
             else -> ""
         }
@@ -136,6 +140,15 @@ private class NavTransport : RouteBridgeTransport {
             legs += leg
             eagerOutput?.let { leg.output.trySend(it) }
         }
+    }
+
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg {
+        if (WorkspacePicker.isPicker(identity.name) && !rowsText.contains(identity.name)) {
+            val row = """{"name":"${identity.name}","kind":"ssh","display":"picker","workspace":null,"created":1,"pid":1}"""
+            rowsText = rowsText.trimEnd().dropLast(1) + ",\n  $row\n]"
+            zmxText += identity.name + "\n"
+        }
+        return attach(command, identity)
     }
 
     override suspend fun openRouteBridge(command: String): RouteBridge {
@@ -738,6 +751,66 @@ class DenViewModelNavigationTest {
             target.openSettings()
             target.closeSettings()
             assertEquals(DenPage.WORKSPACES, target.state.value.page)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun savedPickerRestoresSameFzfSessionInFreshViewModel() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        val first = viewModel(firstStore, transport, reconnectStore)
+        val second = viewModel(secondStore, transport, reconnectStore)
+        try {
+            connect(first)
+            awaitUntil(first) { it.page == DenPage.WORKSPACES && !it.busy }
+
+            first.openWorkspacePicker()
+            val picker = awaitUntil(first) { it.page == DenPage.ATTACHED && !it.busy }
+            assertTrue(WorkspacePicker.isPicker(picker.workspace.orEmpty()))
+            assertEquals(picker.workspace, picker.selectedTab)
+            val saved = reconnectStore.load()
+            assertEquals(picker.workspace, saved?.workspace)
+            assertEquals(picker.selectedTab, saved?.selectedTab)
+
+            firstStore.clear()
+            second.restoreReconnect()
+
+            val restored = awaitUntil(second) { it.page == DenPage.ATTACHED && !it.busy }
+            assertEquals(saved?.workspace, restored.workspace)
+            assertEquals(saved?.selectedTab, restored.selectedTab)
+            assertNull(restored.connectError)
+            assertEquals(2, transport.bridges.size)
+        } finally {
+            firstStore.clear()
+            secondStore.clear()
+        }
+    }
+
+    @Test
+    fun pickerExitReturnsToWorkspacesAndClearsRestore() = runBlocking {
+        val transport = NavTransport()
+        val reconnectStore = InMemoryReconnectStore()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, reconnectStore)
+        try {
+            connect(target)
+            awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
+            target.openWorkspacePicker()
+            val attached = awaitUntil(target) { it.page == DenPage.ATTACHED && !it.busy }
+            assertTrue(WorkspacePicker.isPicker(attached.workspace.orEmpty()))
+            assertEquals(attached.workspace, reconnectStore.load()?.workspace)
+
+            transport.legs.single().output.close(IOException("picker exited"))
+
+            val listed = awaitUntil(target) { it.page == DenPage.WORKSPACES && !it.busy }
+            assertNull(listed.workspace)
+            assertNull(listed.selectedTab)
+            assertNull(reconnectStore.load())
+            assertTrue(transport.legs.single().closed)
         } finally {
             viewModelStore.clear()
         }

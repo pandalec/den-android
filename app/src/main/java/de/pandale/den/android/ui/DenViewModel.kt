@@ -7,6 +7,7 @@ import de.pandale.den.android.client.RouteBridgeTransport
 import de.pandale.den.android.core.ControllerState
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceAttach
+import de.pandale.den.android.core.WorkspacePicker
 import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.DenHostKeyStore
 import de.pandale.den.android.ssh.DenSshConfig
@@ -295,8 +296,15 @@ class DenViewModel internal constructor(
                 if (isStale()) {
                     return
                 }
-                mutableState.update {
-                    it.copy(errorText = "Leg $session closed: ${error.describe()}")
+                val current = mutableState.value
+                if (current.page == DenPage.ATTACHED && current.workspace == session &&
+                    WorkspacePicker.isPicker(session)
+                ) {
+                    backToWorkspaces()
+                } else {
+                    mutableState.update {
+                        it.copy(errorText = "Leg $session closed: ${error.describe()}")
+                    }
                 }
             }
 
@@ -663,7 +671,11 @@ class DenViewModel internal constructor(
             } else {
                 try {
                     val route = newSession.createRoute()
-                    var attached = newSession.takeover(restore.workspace, route)
+                    var attached = if (WorkspacePicker.isPicker(restore.workspace)) {
+                        newSession.openWorkspacePicker(route, restore.workspace)
+                    } else {
+                        newSession.takeover(restore.workspace, route)
+                    }
                     if (restore.selectedTab != attached.selected.identity.name &&
                         attached.plan.renderTabs.any { it.identity.name == restore.selectedTab }
                     ) {
@@ -766,6 +778,21 @@ class DenViewModel internal constructor(
     }
 
     fun takeover(workspace: String) {
+        attachFromWorkspaceList("Takeover failed") { current, route ->
+            current.takeover(workspace, route)
+        }
+    }
+
+    fun openWorkspacePicker() {
+        attachFromWorkspaceList("Workspace picker failed") { current, route ->
+            current.openWorkspacePicker(route)
+        }
+    }
+
+    private fun attachFromWorkspaceList(
+        failurePrefix: String,
+        attach: suspend (DenClientSession, ViewerRoute) -> ControllerState,
+    ) {
         val current = session ?: return
         launchOperation {
             if (cleared || session !== current || mutableState.value.page != DenPage.WORKSPACES) {
@@ -781,7 +808,7 @@ class DenViewModel internal constructor(
             }
             buffers.clear()
             try {
-                val attached = current.takeover(workspace, route)
+                val attached = attach(current, route)
                 attachPublicationGate()
                 mutableState.update { it.withAttached(attached) }
                 val saveFailure = saveReconnectStore(
@@ -817,7 +844,7 @@ class DenViewModel internal constructor(
                     it.copy(
                         page = DenPage.CONNECT,
                         workspaces = emptyList(),
-                        connectError = "Takeover failed: ${error.describe()}" +
+                        connectError = "$failurePrefix: ${error.describe()}" +
                             clearFailure?.let { failure -> "; could not clear auto reconnect: $failure" }.orEmpty(),
                     )
                 }
@@ -993,6 +1020,7 @@ class DenViewModel internal constructor(
             if (cleared || session !== current || mutableState.value.page != DenPage.ATTACHED) {
                 return@launchOperation
             }
+            val picker = WorkspacePicker.isPicker(mutableState.value.workspace.orEmpty())
             currentRoutePath = null
             var releaseFailure: String? = null
             try {
@@ -1004,13 +1032,19 @@ class DenViewModel internal constructor(
             }
             try {
                 val workspaces = current.listWorkspaces()
+                val clearFailure = if (picker) {
+                    clearReconnectStore()?.let { failure -> "Could not clear auto reconnect: $failure" }
+                } else {
+                    null
+                }
                 buffers.clear()
                 clearTerminals()
                 mutableState.update {
                     it.copy(
                         page = DenPage.WORKSPACES,
                         workspaces = workspaces.toRows(),
-                        listError = releaseFailure,
+                        listError = listOfNotNull(releaseFailure, clearFailure)
+                            .joinToString("; ").ifEmpty { null },
                         workspace = null,
                         attachedCount = 0,
                         tabs = emptyList(),

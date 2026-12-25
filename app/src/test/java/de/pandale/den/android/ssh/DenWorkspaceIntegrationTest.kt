@@ -43,7 +43,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// The client never half-closes its write side: the EOF it reads can only come from the app CLOSE frame.
 private val CLOSE_CLIENT = """
     import socket,sys
     s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -331,6 +330,109 @@ class DenWorkspaceIntegrationTest {
         }
     }
 
+    @Test(timeout = 180_000)
+    fun fzfPickerCreatesWorkspaceAndAcceptsInput() = runBlocking {
+        val transport = newTransport()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val listener = WorkspaceSessionListener()
+        val session = DenClientSession(transport, scope, listener)
+        var route: ViewerRoute? = null
+        var directory: String? = null
+        val createdNames = mutableListOf<String>()
+        fun outputText(sessionName: String): String = listener.outputs
+            .filter { event -> event.first == sessionName }
+            .joinToString("") { event -> event.second.toString(Charsets.UTF_8) }
+        try {
+            val home = transport.exec(
+                ShellQuote.command(listOf("sh", "-c", "printf '%s' \"${'$'}HOME\"")),
+            ).requireSuccess().stdout
+            val unique = "den-android-fzf-${System.nanoTime()}"
+            val createdDirectory = "$home/$unique"
+            directory = createdDirectory
+            transport.exec(ShellQuote.command(listOf("mkdir", "-p", createdDirectory))).requireSuccess()
+            withTimeout(45_000) {
+                while (true) {
+                    val dirs = transport.exec(ShellQuote.command(listOf("den", "dirs", "--json")))
+                        .requireSuccess().stdout
+                    if (dirs.contains(createdDirectory)) {
+                        return@withTimeout
+                    }
+                    delay(500)
+                }
+                throw IllegalStateException("unreachable")
+            }
+
+            val currentRoute = session.createRoute()
+            route = currentRoute
+            val pickerState = withTimeout(60_000) { session.openWorkspacePicker(currentRoute) }
+            val picker = pickerState.plan.workspace
+            createdNames += picker
+            withTimeout(20_000) {
+                while (outputText(picker).isEmpty()) {
+                    delay(50)
+                }
+            }
+            session.writeInput(unique.toByteArray())
+            delay(1_000)
+            session.writeInput("\r".toByteArray())
+
+            val attached = withTimeout(60_000) {
+                while (true) {
+                    val current = session.state()
+                    if (current != null && current.plan.workspace != picker) {
+                        return@withTimeout current
+                    }
+                    delay(100)
+                }
+                throw IllegalStateException("unreachable")
+            }
+            createdNames += attached.plan.legs.map { identity -> identity.name }
+            assertTrue(attached.plan.legs.isNotEmpty())
+            assertTrue(transport.commands.any { command -> command.contains("attach-session") })
+            assertTrue(session.resize(80, 24, 800, 600))
+
+            val selected = attached.selected.identity.name
+            session.writeInput(byteArrayOf(27))
+            session.writeInput(":!echo fzf-''ok\r".toByteArray())
+            val inputDeadline = System.currentTimeMillis() + 20_000
+            while (!outputText(selected).contains("fzf-ok")) {
+                if (System.currentTimeMillis() >= inputDeadline) {
+                    throw AssertionError("missing fzf-ok in terminal output: ${outputText(selected)}")
+                }
+                delay(50)
+            }
+            assertTrue(listener.routeClosed.isEmpty())
+        } finally {
+            try {
+                session.detach()
+            } catch (_: Throwable) {
+            }
+            try {
+                transport.close()
+            } catch (_: Throwable) {
+            }
+            scope.cancel()
+            val cleanup = newTransport()
+            try {
+                if (createdNames.isNotEmpty()) {
+                    cleanup.exec(
+                        ShellQuote.command(listOf("zmx", "kill") + createdNames + listOf("--force")),
+                    )
+                }
+                val currentRoute = route
+                if (currentRoute != null) {
+                    cleanup.exec(ShellQuote.command(listOf("rm", "-f", currentRoute.path)))
+                }
+                val currentDirectory = directory
+                if (currentDirectory != null) {
+                    cleanup.exec(ShellQuote.command(listOf("rm", "-r", "-f", "--", currentDirectory)))
+                }
+            } finally {
+                cleanup.close()
+            }
+        }
+    }
+
     private suspend fun assertClaimBack(
         workspace: String,
         listener: WorkspaceSessionListener,
@@ -527,6 +629,11 @@ private class WorkspaceSessionTransport(
         return delegate.attach(prefix + command, identity)
     }
 
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg {
+        commands += command
+        return delegate.attachSession(prefix + command, identity)
+    }
+
     override suspend fun openRouteBridge(command: String): RouteBridge {
         commands += command
         val bridge = delegate.openRouteBridge(prefix + command)
@@ -585,6 +692,11 @@ private class WorkspaceSessionListener(
     val closeSnapshots = CopyOnWriteArrayList<ByteArray>()
     val legClosed = CopyOnWriteArrayList<Pair<String, Throwable>>()
     val routeClosed = CopyOnWriteArrayList<Pair<ViewerRoute, Throwable?>>()
+    val outputs = CopyOnWriteArrayList<Pair<String, ByteArray>>()
+
+    override fun onLegOutput(session: String, data: ByteArray) {
+        outputs += session to data
+    }
 
     override fun onCloseRequested(workspace: String) {
         closeRequests += workspace

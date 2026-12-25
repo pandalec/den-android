@@ -12,6 +12,7 @@ import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceController
+import de.pandale.den.android.core.WorkspacePicker
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -25,9 +26,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
@@ -172,6 +175,7 @@ private class FakeTransport(
     val events = mutableListOf<String>()
     val execCommands = mutableListOf<String>()
     val attachCommands = mutableListOf<String>()
+    val sessionAttachCommands = mutableListOf<String>()
     val attachIdentities = mutableListOf<SessionIdentity>()
     val legs = mutableListOf<FakeLeg>()
     val bridges = mutableListOf<FakeRouteBridge>()
@@ -240,6 +244,20 @@ private class FakeTransport(
             }
         }
         return leg
+    }
+
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg {
+        sessionAttachCommands += command
+        if (WorkspacePicker.isPicker(identity.name) && !rowsText.contains(identity.name)) {
+            val row = """{"name":"${identity.name}","kind":"ssh","display":"picker","workspace":null,"created":1,"pid":1}"""
+            rowsText = if (rowsText.trim() == "[]") {
+                "[$row]"
+            } else {
+                rowsText.trimEnd().dropLast(1) + ",\n  $row\n]"
+            }
+            zmxText += identity.name + "\n"
+        }
+        return attach(command, identity)
     }
 
     override suspend fun openRouteBridge(command: String): RouteBridge {
@@ -1041,6 +1059,172 @@ class DenClientSessionTest {
             assertEquals("ensure-tab", existing.objectField("ok").stringField("op"))
             assertEquals(attachCount, transport.attachIdentities.size)
         }
+        session.detach()
+    }
+
+    @Test(timeout = 20_000)
+    fun routeEndpointOpenWorkspaceFromPickerAttachesRealMembers() = runSessionTest {
+        val transport = FakeTransport(rowsText = "[]", zmxText = "")
+        val listener = RecordingListener()
+        val session = newSession(transport, listener, nonceSequence(NONCE_ONE))
+        val route = session.createRoute()
+        val picker = WorkspacePicker.fromNonce(NONCE_ONE)
+        session.openWorkspacePicker(route)
+        val bridge = transport.bridges.single()
+        val root = SessionIdentity("workspace-new", 50, 2000)
+        val editor = SessionIdentity("workspace-new:editor", 51, 2001)
+        transport.rowsText =
+            """
+            [
+              {"name":"workspace-new","kind":"workspace","display":"new","workspace":null,"created":50,"pid":2000},
+              {"name":"workspace-new:editor","kind":"tab","display":"editor","workspace":"workspace-new","created":51,"pid":2001}
+            ]
+            """.trimIndent()
+        transport.zmxText = "workspace-new\nworkspace-new:editor\n"
+
+        withTimeout(10_000) {
+            hostHandshake(bridge)
+            val reply = hostRequest(
+                bridge,
+                1L,
+                """{"op":"open-workspace","workspace":"workspace-new","members":["workspace-new","workspace-new:editor"],"from":"$picker"}""",
+            )
+
+            assertEquals("open-workspace", reply.objectField("ok").stringField("op"))
+            val state = session.state()
+            assertEquals("workspace-new", state?.plan?.workspace)
+            assertEquals(listOf(root, editor), state?.plan?.legs)
+            assertEquals(root, state?.selected?.identity)
+            assertEquals(2, state?.attachedCount)
+            assertEquals("workspace-new", listener.stateChanged.last().plan.workspace)
+            assertEquals(
+                listOf(
+                    DenCommand.attachSession(picker, route),
+                    DenCommand.attachSession(root.name, route),
+                    DenCommand.attachSession(editor.name, route),
+                ),
+                transport.sessionAttachCommands,
+            )
+            val pickerLeg = transport.legs.single { it.identity.name == picker }
+            assertFalse(pickerLeg.closed)
+
+            val attachCount = transport.sessionAttachCommands.size
+            val latePick = hostRequest(
+                bridge,
+                2L,
+                """{"op":"open-workspace","workspace":"workspace-other","members":["workspace-other"]}""",
+            )
+            assertEquals(ERROR_NOT_FOUND, latePick.objectField("err").stringField("code"))
+            assertEquals(attachCount, transport.sessionAttachCommands.size)
+            assertEquals("workspace-new", session.state()?.plan?.workspace)
+            assertFalse(transport.execCommands.contains(DenCommand.detachViewer(picker, route)))
+            pickerLeg.channel.close()
+            while (!transport.execCommands.contains(DenCommand.detachViewer(picker, route))) {
+                delay(10)
+            }
+            assertTrue(pickerLeg.closed)
+
+            session.writeInput(byteArrayOf(9, 10))
+            val rootLeg = transport.legs.single { it.identity.name == root.name }
+            assertTrue(rootLeg.inputs.single().contentEquals(byteArrayOf(9, 10)))
+        }
+        session.detach()
+    }
+
+    @Test
+    fun pickerTimeoutReturnsIoErrorAndKeepsPicker() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        val picker = WorkspacePicker.fromNonce(NONCE_ONE)
+        controller.openPicker(picker, ROUTE_ONE)
+        val handler = ClientRequestHandler(
+            { true },
+            controller,
+            RecordingListener(),
+            openWorkspace = {
+                withTimeout(10) {
+                    awaitCancellation()
+                }
+            },
+        )
+
+        val reply = handler.handle(
+            requestJson(
+                """{"op":"open-workspace","workspace":"workspace-new","members":["workspace-new"],"from":"$picker"}""",
+            ),
+        )
+
+        assertEquals(ERROR_IO, reply.objectField("err").stringField("code"))
+        assertEquals(picker, controller.state()?.plan?.workspace)
+        val multiple = handler.handle(
+            requestJson(
+                """{"op":"open-workspace","workspace":"workspace-other","members":["workspace-other"]}""",
+            ),
+        )
+        assertEquals(ERROR_UNSUPPORTED, multiple.objectField("err").stringField("code"))
+        assertTrue(multiple.objectField("err").stringField("message").contains("multiple"))
+        controller.detach()
+    }
+
+    @Test(timeout = 20_000)
+    fun failedPickerHandoffReturnsErrorAndKeepsPickerUsable() = runSessionTest {
+        val transport = FakeTransport(rowsText = "[]", zmxText = "")
+        val listener = RecordingListener()
+        val session = newSession(transport, listener, nonceSequence(NONCE_ONE))
+        val route = session.createRoute()
+        val picker = WorkspacePicker.fromNonce(NONCE_ONE)
+        session.openWorkspacePicker(route)
+        val bridge = transport.bridges.single()
+        val pickerLeg = transport.legs.single()
+        transport.failAttach = "workspace-new:editor"
+
+        withTimeout(10_000) {
+            hostHandshake(bridge)
+            val failed = hostRequest(
+                bridge,
+                1L,
+                """{"op":"open-workspace","workspace":"workspace-new","members":["workspace-new","workspace-new:editor"],"from":"$picker"}""",
+            )
+
+            assertEquals(ERROR_IO, failed.objectField("err").stringField("code"))
+            assertEquals(picker, session.state()?.plan?.workspace)
+            assertFalse(pickerLeg.closed)
+            assertTrue(transport.legs.single { it.identity.name == "workspace-new" }.closed)
+
+            transport.failAttach = null
+            transport.rowsText =
+                """[{"name":"workspace-new","kind":"workspace","display":"new","workspace":null,"created":50,"pid":2000}]"""
+            transport.zmxText = "workspace-new\n"
+            val opened = hostRequest(
+                bridge,
+                2L,
+                """{"op":"open-workspace","workspace":"workspace-new","members":["workspace-new"],"from":"$picker"}""",
+            )
+            assertEquals("open-workspace", opened.objectField("ok").stringField("op"))
+            assertEquals("workspace-new", session.state()?.plan?.workspace)
+        }
+        session.detach()
+    }
+
+    @Test(timeout = 20_000)
+    fun pickerReconnectStartsFreshRouteWithSameSessionName() = runSessionTest {
+        val oldTransport = FakeTransport()
+        val listener = RecordingListener()
+        val session = newSession(oldTransport, listener, nonceSequence(NONCE_ONE, NONCE_TWO))
+        val oldRoute = session.createRoute()
+        val picker = WorkspacePicker.fromNonce(NONCE_ONE)
+        session.openWorkspacePicker(oldRoute)
+        val newTransport = FakeTransport()
+
+        val state = session.reconnect(newTransport)
+
+        assertEquals(picker, state.plan.workspace)
+        assertEquals(ROUTE_TWO, state.route)
+        assertEquals(
+            listOf(DenCommand.attachSession(picker, ROUTE_TWO)),
+            newTransport.sessionAttachCommands,
+        )
+        assertEquals(1, newTransport.bridges.size)
         session.detach()
     }
 

@@ -41,6 +41,9 @@ On an Android emulator on the same LAN as an existing den host, the first app mu
    without killing the remote session.
 7. Show a visible error and refresh when a selected session vanished or its identity
    changed. It must never fall back to an attach that creates.
+8. Open a workspace only through the explicit New workspace with fzf action. This
+   uses den's `ssh-newworkspace-<pid>` picker and routed `open-workspace` handoff;
+   ordinary listing, takeover, and reconnect keep the non-creating contract above.
 
 The desktop or VM remains the owner of den, dend, zmx, PTYs, workspace processes,
 Neovim, niri, and Ghostty. Android owns only connection state, native UI, keyboard
@@ -50,7 +53,7 @@ input, and terminal rendering.
 
 - Running den, dend, or zmx on Android.
 - Adding Android as a compositor or adding a new dend TCP listener/token system.
-- Creating workspaces or tabs from the app.
+- Creating workspaces or tabs outside the explicit den pick-workspace flow in item 8.
 - Separate Android windows, local Android workspaces, and graphical desktop
   streaming.
 - Cellular, public Internet, VPN, headscale, Tailscale, mosh, and relays.

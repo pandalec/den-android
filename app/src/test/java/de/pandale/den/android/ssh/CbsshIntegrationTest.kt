@@ -169,6 +169,57 @@ class CbsshIntegrationTest {
     }
 
     @Test
+    fun sessionAttachLegExchangesInputWithoutReadyMarker() = runBlocking {
+        val transport = connect()
+        try {
+            val command = ShellQuote.command(
+                listOf("sh", "-c", "printf 'raw-picker-ready'; cat"),
+            )
+            val leg = transport.attachSession(command, SessionIdentity("integration:picker", 1, 1))
+            try {
+                withTimeout(10_000) {
+                    leg.awaitReady()
+                }
+                val received = StringBuilder()
+                withTimeout(10_000) {
+                    while (!received.toString().contains("raw-picker-ready")) {
+                        received.append(leg.output.receive().toString(Charsets.UTF_8))
+                    }
+                }
+                leg.writeInput("picker-input\n".toByteArray())
+                withTimeout(10_000) {
+                    while (!received.toString().contains("picker-input")) {
+                        received.append(leg.output.receive().toString(Charsets.UTF_8))
+                    }
+                }
+                assertTrue(leg.resize(90, 35, 720, 560))
+            } finally {
+                leg.close()
+            }
+            val closedLeg = transport.attachSession(
+                ShellQuote.command(listOf("sh", "-c", "exit 1")),
+                SessionIdentity("integration:picker-eof", 1, 1),
+            )
+            val readyError = try {
+                withTimeout(10_000) {
+                    closedLeg.awaitReady()
+                }
+                null
+            } catch (error: Throwable) {
+                error
+            }
+            assertTrue(readyError is SshTransportException)
+            assertTrue(readyError?.message.orEmpty().contains("before initial output"))
+            closedLeg.close()
+            val result = transport.exec(ShellQuote.command(listOf("printf", "after-picker-close")))
+            assertEquals(0, result.exitCode)
+            assertEquals("after-picker-close", result.stdout)
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
     fun readyThenRemoteExitClosesLegExceptionallyAndKeepsMasterUsable() {
         val transport = runBlocking { connect() }
         try {

@@ -427,6 +427,13 @@ private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier:
                 Text(stringResource(R.string.workspaces_disconnect))
             }
         }
+        Button(
+            onClick = viewModel::openWorkspacePicker,
+            enabled = !state.busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.workspaces_new))
+        }
         if (state.busy) {
             Text(stringResource(R.string.busy))
         }

@@ -35,6 +35,24 @@ object DenCommand {
         return ShellQuote.command(listOf("den", "focus", workspace))
     }
 
+    fun attachSession(session: String, route: ViewerRoute): String {
+        SessionName.requireValid(session)
+        return ShellQuote.command(
+            listOf(
+                "env",
+                "DEN_ROUTE=${route.path}",
+                "DEN_CLIENT=${route.client}",
+                "den",
+                "attach-session",
+                session,
+            ),
+        )
+    }
+
+    fun fzfAvailable(): String = ShellQuote.command(
+        listOf("sh", "-c", "command -v fzf >/dev/null 2>&1"),
+    )
+
     fun attachExisting(identity: SessionIdentity, route: ViewerRoute): String {
         SessionName.requireValid(identity.name)
         require(identity.created > 0) { "created must be positive" }

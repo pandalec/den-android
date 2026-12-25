@@ -37,6 +37,7 @@ import de.pandale.den.android.core.SessionIdentity
 import de.pandale.den.android.core.ShellQuote
 import de.pandale.den.android.core.WorkspaceAttach
 import de.pandale.den.android.core.WorkspaceController
+import de.pandale.den.android.core.WorkspacePicker
 import de.pandale.den.android.core.WorkspaceTransport
 import de.pandale.den.android.core.ZmxList
 import de.pandale.den.android.ssh.CbsshWorkspaceTransport
@@ -52,6 +53,7 @@ import de.pandale.den.android.ui.SharedPreferencesThemeStore
 import de.pandale.den.android.ui.StickyState
 import java.io.File
 import org.connectbot.terminal.TerminalEmulator
+import org.connectbot.terminal.VTermKey
 import java.util.Properties
 import kotlin.math.abs
 import kotlinx.coroutines.delay
@@ -145,6 +147,158 @@ class DenEmulatorAcceptanceTest {
             assertEquals(namesBefore, runBlocking { readZmxNames(current) })
         } finally {
             cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
+    fun fzfPickerOpensWorkspaceAndRoutesInput() {
+        val unique = "android-emulator-fzf-${System.nanoTime()}"
+        var fixture: FixtureTransport? = null
+        var directory: String? = null
+        var picker: String? = null
+        var workspace: String? = null
+        try {
+            runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                val home = created.exec(
+                    ShellQuote.command(listOf("sh", "-c", "printf '%s' \"${'$'}HOME\"")),
+                ).requireSuccess().stdout
+                val createdDirectory = "$home/$unique"
+                directory = createdDirectory
+                created.exec(ShellQuote.command(listOf("mkdir", "-p", createdDirectory))).requireSuccess()
+                withTimeout(45_000) {
+                    while (true) {
+                        val dirs = created.exec(ShellQuote.command(listOf("den", "dirs", "--json")))
+                            .requireSuccess().stdout
+                        if (dirs.contains(createdDirectory)) {
+                            return@withTimeout
+                        }
+                        delay(500)
+                    }
+                    throw IllegalStateException("unreachable")
+                }
+            }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            composeRule.onNodeWithText("New workspace with fzf").performClick()
+            val pickerState = awaitState {
+                it.page == DenPage.ATTACHED && WorkspacePicker.isPicker(it.workspace.orEmpty())
+            }
+            picker = pickerState.workspace
+            val pickerName = checkNotNull(picker)
+            val pickerEmulator = viewModel.terminalFor(pickerState.selectedTab)
+                ?: throw AssertionError("no picker emulator")
+            awaitState { it.outputText.isNotEmpty() }
+            typeText(pickerEmulator, unique)
+            pickerEmulator.dispatchKey(0, KEY_ENTER)
+
+            val attached = awaitState(90_000) {
+                it.page == DenPage.ATTACHED && it.workspace != pickerName && it.tabs.isNotEmpty()
+            }
+            workspace = attached.workspace
+            assertTrue(checkNotNull(workspace).contains(unique))
+            val emulator = viewModel.terminalFor(attached.selectedTab)
+                ?: throw AssertionError("no created workspace emulator")
+            captureScreenshot("shot-fzf-workspace.png")
+            typeText(emulator, ":!echo emulator-''ok")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("emulator-ok") }
+        } finally {
+            try {
+                viewModel.detach()
+                awaitState { it.page == DenPage.CONNECT && !it.busy }
+            } catch (_: Throwable) {
+            }
+            runBlocking {
+                val current = fixture
+                if (current != null) {
+                    val names = listOfNotNull(picker, workspace)
+                    if (names.isNotEmpty()) {
+                        current.exec(ShellQuote.command(listOf("zmx", "kill") + names + listOf("--force")))
+                    }
+                    val currentDirectory = directory
+                    if (currentDirectory != null) {
+                        current.exec(ShellQuote.command(listOf("rm", "-r", "-f", "--", currentDirectory)))
+                    }
+                    current.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fzfPickerCancelReturnsToWorkspaceList() {
+        val unique = "android-emulator-fzf-cancel-${System.nanoTime()}"
+        var fixture: FixtureTransport? = null
+        var directory: String? = null
+        var picker: String? = null
+        try {
+            runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                val home = created.exec(
+                    ShellQuote.command(listOf("sh", "-c", "printf '%s' \"${'$'}HOME\"")),
+                ).requireSuccess().stdout
+                val createdDirectory = "$home/$unique"
+                directory = createdDirectory
+                created.exec(ShellQuote.command(listOf("mkdir", "-p", createdDirectory))).requireSuccess()
+                withTimeout(45_000) {
+                    while (true) {
+                        val dirs = created.exec(ShellQuote.command(listOf("den", "dirs", "--json")))
+                            .requireSuccess().stdout
+                        if (dirs.contains(createdDirectory)) {
+                            return@withTimeout
+                        }
+                        delay(500)
+                    }
+                    throw IllegalStateException("unreachable")
+                }
+            }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            composeRule.onNodeWithText("New workspace with fzf").performClick()
+            val pickerState = awaitState {
+                it.page == DenPage.ATTACHED && WorkspacePicker.isPicker(it.workspace.orEmpty())
+            }
+            picker = pickerState.workspace
+            awaitState { it.outputText.isNotEmpty() }
+
+            viewModel.dispatchSpecialKey(VTermKey.ESCAPE)
+
+            val listed = awaitState(30_000) { it.page == DenPage.WORKSPACES && !it.busy }
+            assertNull(listed.workspace)
+            assertNull(listed.selectedTab)
+            assertTrue(listed.tabs.isEmpty())
+            assertFalse(
+                SharedPreferencesReconnectStore(
+                    InstrumentationRegistry.getInstrumentation().targetContext,
+                ).hasSavedRequest(),
+            )
+        } finally {
+            try {
+                viewModel.detach()
+                awaitState { it.page == DenPage.CONNECT && !it.busy }
+            } catch (_: Throwable) {
+            }
+            runBlocking {
+                val current = fixture
+                if (current != null) {
+                    val pickerName = picker
+                    if (pickerName != null) {
+                        current.exec(ShellQuote.command(listOf("zmx", "kill", pickerName, "--force")))
+                    }
+                    val currentDirectory = directory
+                    if (currentDirectory != null) {
+                        current.exec(ShellQuote.command(listOf("rm", "-r", "-f", "--", currentDirectory)))
+                    }
+                    current.close()
+                }
+            }
         }
     }
 
@@ -1766,6 +1920,10 @@ private class FixtureTransport(
 
     override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
         return delegate.attach(prefix + command, identity)
+    }
+
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg {
+        return delegate.attachSession(prefix + command, identity)
     }
 
     override suspend fun close() {

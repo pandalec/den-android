@@ -13,6 +13,7 @@ import de.pandale.den.android.core.ShellQuote
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceAttach
 import de.pandale.den.android.core.WorkspaceController
+import de.pandale.den.android.core.WorkspacePicker
 import de.pandale.den.android.core.WorkspaceTransport
 import java.io.Closeable
 import java.io.IOException
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -104,6 +106,7 @@ internal class ClientRequestHandler(
     private val controller: WorkspaceController,
     private val listener: DenClientSessionListener,
     private val refreshTab: (suspend (String, String) -> ControllerState)? = null,
+    private val openWorkspace: (suspend (ClientRequest.OpenWorkspace) -> ControllerState)? = null,
 ) {
     private val closeEmitted = AtomicBoolean(false)
 
@@ -203,6 +206,35 @@ internal class ClientRequestHandler(
         state: ControllerState,
         request: ClientRequest.OpenWorkspace,
     ): JsonObject {
+        if (WorkspacePicker.isPicker(state.plan.workspace)) {
+            val open = openWorkspace
+            if (open == null) {
+                return errorReply(ERROR_UNSUPPORTED, "workspace creation is not available")
+            }
+            if (request.from == null) {
+                return errorReply(ERROR_UNSUPPORTED, "multiple workspace picks are not supported")
+            }
+            if (request.from != state.plan.workspace) {
+                return errorReply(ERROR_UNSUPPORTED, "open-workspace did not come from the active picker")
+            }
+            return try {
+                val opened = open(request)
+                if (isActive()) {
+                    listener.onStateChanged(opened)
+                }
+                okReply("open-workspace", "workspace" to request.workspace)
+            } catch (error: TimeoutCancellationException) {
+                errorReply(ERROR_IO, "workspace open timed out: ${error.message}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ClaimedByOtherException) {
+                errorReply(ERROR_CLAIMED_BY_OTHER, error.message ?: "workspace claimed by another client")
+            } catch (error: IllegalArgumentException) {
+                errorReply(ERROR_INVALID_ARGUMENT, error.message ?: "invalid workspace open request")
+            } catch (error: Exception) {
+                errorReply(ERROR_IO, error.message ?: error.javaClass.simpleName)
+            }
+        }
         if (request.workspace != state.plan.workspace) {
             return errorReply(
                 ERROR_NOT_FOUND,
@@ -371,6 +403,36 @@ class DenClientSession internal constructor(
         }
     }
 
+    suspend fun openWorkspacePicker(
+        route: ViewerRoute,
+        workspace: String? = null,
+    ): ControllerState = withLock {
+        checkOpen()
+        check(controller.state() == null) { "a workspace is already attached" }
+        val picker = workspace ?: WorkspacePicker.fromRoute(route)
+        val running = startRouteLocked(transport, route)
+        try {
+            val state = controller.openPicker(picker, route)
+            activateLocked(running, state, null, null)
+            state
+        } catch (error: Throwable) {
+            stopRouteLocked(running)
+            withContext(NonCancellable) {
+                try {
+                    controller.detach()
+                } catch (cleanupError: Throwable) {
+                    if (cleanupError !== error) {
+                        error.addSuppressed(cleanupError)
+                    }
+                }
+            }
+            closed = true
+            activeGeneration = 0L
+            closeTransportQuietly(transport)
+            throw error
+        }
+    }
+
     suspend fun select(session: String): RenderTab = withLock {
         checkOpen()
         controller.select(session)
@@ -383,6 +445,32 @@ class DenClientSession internal constructor(
         listener.onLegsReady(state)
         startDrainsLocked(running, state)
         state
+    }
+
+    private suspend fun openWorkspaceFromPicker(
+        request: ClientRequest.OpenWorkspace,
+    ): ControllerState = withLock {
+        checkOpen()
+        val running = currentRoute ?: throw IllegalStateException("no workspace attached")
+        val previous = controller.state() ?: throw IllegalStateException("no workspace attached")
+        val previousIdentities = previous.legs.map { it.identity }
+        retireLegsLocked(running, previousIdentities)
+        try {
+            val state = controller.openWorkspaceFromPicker(
+                request.workspace,
+                request.members,
+                request.from,
+            )
+            listener.onLegsReady(state)
+            startDrainsLocked(running, state)
+            state
+        } catch (error: Throwable) {
+            val current = withContext(NonCancellable) { controller.state() }
+            if (current?.plan?.workspace == previous.plan.workspace) {
+                unretireLegsLocked(running, previousIdentities)
+            }
+            throw error
+        }
     }
 
     suspend fun writeInput(data: ByteArray) = withLock {
@@ -562,6 +650,7 @@ class DenClientSession internal constructor(
             controller = controller,
             listener = listener,
             refreshTab = { workspace, session -> ensureTab(workspace, session) },
+            openWorkspace = { request -> openWorkspaceFromPicker(request) },
         )
         val endpoint = RouteClientEndpoint(
             { request -> handler.handle(request) },
@@ -570,7 +659,7 @@ class DenClientSession internal constructor(
         )
         val job = SupervisorJob(scope.coroutineContext[Job])
         val jobScope = CoroutineScope(scope.coroutineContext + job)
-        val running = RunningRoute(generation, route, bridge, endpoint, job, jobScope, requestsActive)
+        val running = RunningRoute(generation, route, source, bridge, endpoint, job, jobScope, requestsActive)
         jobScope.launch {
             var failure: Throwable? = null
             var cancelled = false
@@ -704,23 +793,45 @@ class DenClientSession internal constructor(
 
     private fun startDrainsLocked(running: RunningRoute, state: ControllerState) {
         for (leg in state.legs) {
-            if (running.drainedLegs.add(leg.identity)) {
+            if (claimDrain(running, leg.identity)) {
                 listener.onLegReset(leg.identity.name)
                 if (leg.modeHistory.isNotEmpty()) {
                     listener.onLegModeHistory(leg.identity.name, leg.modeHistory)
                 }
                 running.jobScope.launch {
-                    drainLeg(running.generation, leg)
+                    drainLeg(running, leg)
                 }
             }
         }
     }
 
-    private suspend fun drainLeg(generation: Long, leg: AttachLeg) {
+    private fun claimDrain(running: RunningRoute, identity: SessionIdentity): Boolean =
+        synchronized(running.monitor) {
+            identity !in running.retiredLegs && running.drainedLegs.add(identity)
+        }
+
+    private fun retireLegsLocked(running: RunningRoute, identities: List<SessionIdentity>) {
+        synchronized(running.monitor) {
+            running.retiredLegs.addAll(identities)
+        }
+    }
+
+    private fun unretireLegsLocked(running: RunningRoute, identities: List<SessionIdentity>) {
+        synchronized(running.monitor) {
+            running.retiredLegs.removeAll(identities.toSet())
+        }
+    }
+
+    private fun isRetiredLeg(running: RunningRoute, identity: SessionIdentity): Boolean =
+        synchronized(running.monitor) {
+            identity in running.retiredLegs
+        }
+
+    private suspend fun drainLeg(running: RunningRoute, leg: AttachLeg) {
         var failure: Throwable? = null
         try {
             for (chunk in leg.output) {
-                if (isCurrent(generation)) {
+                if (isCurrent(running.generation) && !isRetiredLeg(running, leg.identity)) {
                     listener.onLegOutput(leg.identity.name, chunk)
                 }
             }
@@ -729,8 +840,26 @@ class DenClientSession internal constructor(
         } catch (error: Throwable) {
             failure = error
         }
-        if (failure != null && isCurrent(generation)) {
+        if (failure != null && isCurrent(running.generation) && !isRetiredLeg(running, leg.identity)) {
             listener.onLegClosed(leg.identity.name, failure)
+        }
+        if (isCurrent(running.generation) && isRetiredLeg(running, leg.identity)) {
+            cleanupRetiredLeg(running, leg)
+        }
+    }
+
+    private suspend fun cleanupRetiredLeg(running: RunningRoute, leg: AttachLeg) {
+        try {
+            leg.close()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+        }
+        try {
+            running.transport.exec(DenCommand.detachViewer(leg.identity.name, running.route)).requireSuccess()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
         }
     }
 
@@ -769,6 +898,7 @@ class DenClientSession internal constructor(
     private class RunningRoute(
         val generation: Long,
         val route: ViewerRoute,
+        val transport: RouteBridgeTransport,
         val bridge: RouteBridge,
         val endpoint: RouteClientEndpoint,
         val job: Job,
@@ -781,6 +911,7 @@ class DenClientSession internal constructor(
         var stopRequested = false
         var notified = false
         val drainedLegs = mutableSetOf<SessionIdentity>()
+        val retiredLegs = mutableSetOf<SessionIdentity>()
     }
 }
 

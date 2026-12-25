@@ -14,6 +14,7 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -148,7 +149,17 @@ class CbsshWorkspaceTransport private constructor(
         }
     }
 
-    override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
+    override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg =
+        attachInternal(command, identity, readyHandshake = true)
+
+    override suspend fun attachSession(command: String, identity: SessionIdentity): AttachLeg =
+        attachInternal(command, identity, readyHandshake = false)
+
+    private suspend fun attachInternal(
+        command: String,
+        identity: SessionIdentity,
+        readyHandshake: Boolean,
+    ): AttachLeg {
         val session = openSession()
         try {
             if (!session.requestPty(terminalType = "xterm-256color")) {
@@ -157,8 +168,12 @@ class CbsshWorkspaceTransport private constructor(
             if (!session.requestExec(command)) {
                 throw SshTransportException("SSH server rejected attach exec")
             }
-            val initial = withTimeout(ATTACH_HANDSHAKE_TIMEOUT_MS) {
-                AttachHandshake(session.stdout).await()
+            val initial = if (readyHandshake) {
+                withTimeout(ATTACH_HANDSHAKE_TIMEOUT_MS) {
+                    AttachHandshake(session.stdout).await()
+                }
+            } else {
+                byteArrayOf()
             }
             return CbsshAttachLeg(identity, session, initial)
         } catch (error: Throwable) {
@@ -359,21 +374,28 @@ private class CbsshAttachLeg(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val channel = Channel<ByteArray>(Channel.BUFFERED)
     private val closed = AtomicBoolean(false)
+    private val outputSeen = AtomicBoolean(false)
+    private val ready = CompletableDeferred<Unit>()
 
     override val output: ReceiveChannel<ByteArray> = channel
 
     init {
         scope.launch {
             try {
-                if (initial.isNotEmpty()) channel.send(initial)
+                if (initial.isNotEmpty()) {
+                    markOutput()
+                    channel.send(initial)
+                }
                 coroutineScope {
                     val stdout = launch {
                         for (chunk in session.stdout) {
+                            markOutput()
                             channel.send(chunk)
                         }
                     }
                     val stderr = launch {
                         for (chunk in session.stderr) {
+                            markOutput()
                             channel.send(chunk)
                         }
                     }
@@ -392,8 +414,21 @@ private class CbsshAttachLeg(
                     channel.close(error)
                 }
             } finally {
+                if (!outputSeen.get()) {
+                    ready.completeExceptionally(SshTransportException("attach channel closed before initial output"))
+                }
                 scope.cancel()
             }
+        }
+    }
+
+    override suspend fun awaitReady() {
+        ready.await()
+    }
+
+    private fun markOutput() {
+        if (outputSeen.compareAndSet(false, true)) {
+            ready.complete(Unit)
         }
     }
 

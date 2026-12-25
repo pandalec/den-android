@@ -1,10 +1,13 @@
 # den-android
 
-Native Android client for existing den workspaces over LAN. The host keeps ownership
+Native Android client for den workspaces over LAN. The host keeps ownership
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
 Current status: version 0.2.2 keeps the existing-workspace and real-tab scope.
+Current development adds an explicit New workspace action that runs den's remote
+fzf picker and attaches the selected workspace without changing the non-creating
+takeover path.
 Sensitive SSH fields use native secure input without IME suggestions or personalized
 learning. Material 3 tabs route real keyboard input to the selected termlib emulator,
 including after tab switches and reconnects. The terminal supports full-width
@@ -15,8 +18,7 @@ terminal themes, and terminal font size. A native tab overview selects tabs, and
 Android Keystore encrypted record restores the selected workspace and tab after app
 restart. Known hosts, the extra-keys row, workspace refresh, and menu navigation
 remain part of the installed-APK acceptance suite. Physical phone acceptance,
-separate windows, creation, public visibility, and branch protection remain later
-approvals.
+separate windows, public visibility, and branch protection remain later approvals.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the
 first emulator-tested release: existing workspaces and real tabs only, tab switching,
@@ -31,7 +33,10 @@ tests, and host/GitHub APK builds.
   hardened shell quoting, and fail-closed query/claim/focus/attach-existing/detach-viewer
   command construction with exact `DEN_ATTACH_READY`, `DEN_ROUTE`, and `DEN_CLIENT`
   context. Listing requires capability 16; takeover and reconnect additionally require
-  capability 32 before mutation.
+  capability 32 before mutation. A separate picker path constructs `attach-session`
+  only for `ssh-newworkspace-<pid>` and its explicit routed `open-workspace` handoff;
+  it refreshes real member identities before publication and never substitutes this
+  create-on-demand path for existing-workspace takeover.
 - `core` also provides a suspend `WorkspaceController` with capability-checked listing,
   root-first takeover over one shared route, app-local selection, validated reconnect
   over a fresh transport and route, selective claim retry, bounded exact legacy-route
@@ -53,8 +58,8 @@ tests, and host/GitHub APK builds.
   EOF is exceptional; local close is normal. `DenClientSession` wires the controller,
   endpoint, and route bridge into one session (52 tests; named input cannot be
   redirected by host focus, and host-driven tab mutations update UI state). A visible
-  Compose workflow now covers Connect, list, takeover, tab switching, terminal I/O,
-  detach, and reconnect. Rendering uses termlib `Terminal` composables backed by a
+  Compose workflow now covers Connect, list, takeover, the remote fzf new-workspace
+  picker, tab switching, terminal I/O, detach, and reconnect. Rendering uses termlib `Terminal` composables backed by a
   per-leg `DenTerminalRegistry` that keys emulators by exact attach-leg identity, so
   reconnect closes and recreates emulators instead of reusing stale native state; a
   bounded raw buffer remains only as a fallback. Debug-only activities and androidTest
