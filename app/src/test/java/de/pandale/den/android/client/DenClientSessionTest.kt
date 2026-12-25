@@ -298,6 +298,7 @@ private class RecordingListener : DenClientSessionListener {
     val statuses = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
     val notifications = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
     val clipboards = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+    val openedUrls = Collections.synchronizedList(mutableListOf<String>())
     val closeRequests = Collections.synchronizedList(mutableListOf<String>())
     val routeClosed = Collections.synchronizedList(mutableListOf<Pair<ViewerRoute, Throwable?>>())
     val routeClosedEvents = Channel<Pair<ViewerRoute, Throwable?>>(Channel.UNLIMITED)
@@ -339,6 +340,10 @@ private class RecordingListener : DenClientSessionListener {
 
     override fun onClipboard(mime: String, data: String) {
         clipboards += mime to data
+    }
+
+    override fun onOpenUrl(url: String) {
+        openedUrls += url
     }
 
     override fun onCloseRequested(workspace: String) {
@@ -878,6 +883,26 @@ class DenClientSessionTest {
         assertEquals(1, listener.statuses.size)
         assertEquals(1, listener.notifications.size)
         assertEquals(1, listener.clipboards.size)
+    }
+
+    @Test
+    fun openUrlRequestEmitsCallbackAndRejectsInvalidUrls() = runBlocking {
+        val transport = FakeTransport()
+        val controller = attachedController(transport)
+        val listener = RecordingListener()
+        val handler = ClientRequestHandler({ true }, controller, listener)
+
+        val ok = handler.handle(
+            requestJson("""{"op":"open-url","url":"https://github.com/pandalec/den"}"""),
+        )
+        assertEquals("open-url", ok.objectField("ok").stringField("op"))
+        assertEquals(listOf("https://github.com/pandalec/den"), listener.openedUrls)
+
+        val bad = handler.handle(
+            requestJson("""{"op":"open-url","url":"javascript:alert(1)"}"""),
+        )
+        assertEquals(ERROR_INVALID_ARGUMENT, bad.objectField("err").stringField("code"))
+        assertEquals(1, listener.openedUrls.size)
     }
 
     @Test

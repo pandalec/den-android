@@ -5,6 +5,7 @@ import de.pandale.den.android.client.DenClientSession
 import de.pandale.den.android.client.DenClientSessionListener
 import de.pandale.den.android.client.RouteBridgeTransport
 import de.pandale.den.android.core.ControllerState
+import de.pandale.den.android.core.OpenUrlValidator
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceAttach
 import de.pandale.den.android.core.WorkspacePicker
@@ -140,6 +141,9 @@ class DenViewModel internal constructor(
         extraBufferCapacity = 1,
     )
     val keyguardInteraction: SharedFlow<android.app.PendingIntent> = mutableKeyguardInteraction
+
+    private val mutableLinkEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val linkEvents: SharedFlow<String> = mutableLinkEvents
 
     @Volatile
     private var hostResumed = true
@@ -299,6 +303,13 @@ class DenViewModel internal constructor(
                         it.copy(errorText = "Clipboard copy failed: ${error.describe()}")
                     }
                 }
+            }
+
+            override fun onOpenUrl(url: String) {
+                if (isStale()) {
+                    return
+                }
+                openUrl(url)
             }
 
             override fun onCloseRequested(workspace: String) {
@@ -705,6 +716,33 @@ class DenViewModel internal constructor(
         it.copy(keyguardEntry = null)
     }
 
+    fun onKeyguardResultUnreadable(message: String) {
+        mutableState.update {
+            it.copy(connectError = "Keyguard key selection failed: $message")
+        }
+    }
+
+    fun onLinkTapped(url: String) {
+        if (cleared) {
+            return
+        }
+        openUrl(url)
+    }
+
+    fun onLinkOpenFailed(url: String) {
+        mutableState.update { it.copy(errorText = "No app on this device can open: $url") }
+    }
+
+    private fun openUrl(url: String) {
+        if (!OpenUrlValidator.isValid(url)) {
+            mutableState.update {
+                it.copy(errorText = "Refusing to open an unsupported link")
+            }
+            return
+        }
+        mutableLinkEvents.tryEmit(url)
+    }
+
     fun copyKeyguardPublicKey() {
         val entry = mutableState.value.form.keyguardEntry ?: return
         try {
@@ -832,7 +870,11 @@ class DenViewModel internal constructor(
                     } else {
                         try {
                             current.putClipboard(content.mime, content.data)
-                            mutableState.update { it.copy(errorText = null) }
+                            mutableState.update {
+                                it.copy(
+                                    errorText = "Image is on the host clipboard. Paste it in the app there with Ctrl+V.",
+                                )
+                            }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {

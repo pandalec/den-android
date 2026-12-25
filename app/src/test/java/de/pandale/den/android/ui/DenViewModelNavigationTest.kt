@@ -1112,6 +1112,10 @@ class DenViewModelNavigationTest {
             assertEquals(listOf(DenCommand.clipboard("image/png")), transport.stdinCommands)
             assertTrue(transport.stdinPayloads.single().contentEquals("aGVsbG8=".encodeToByteArray()))
             assertTrue(terminalFactory.pastes.isEmpty())
+            assertEquals(
+                "Image is on the host clipboard. Paste it in the app there with Ctrl+V.",
+                target.state.value.errorText,
+            )
         } finally {
             viewModelStore.clear()
         }
