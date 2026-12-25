@@ -1,6 +1,6 @@
 # den-android
 
-Native Android client for [den](https://github.com/pandale/den). Connect to a
+Native Android client for [den](https://github.com/pandalec/den). Connect to a
 den host over your LAN and use your workspaces, tabs, and tools from your
 phone.
 
