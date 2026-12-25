@@ -25,6 +25,8 @@ SUITES = [
     ("workflow-extra-keys", f"{WORKFLOW}#extraKeysEditRemoteShellInput", 1),
     ("workflow-keyboard-insets", f"{WORKFLOW}#keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows", 1),
     ("workflow-page-gestures", f"{WORKFLOW}#terminalPageGesturesReachRemoteApplication", 1),
+    ("workflow-mouse-wheel", f"{WORKFLOW}#terminalMouseWheelGesturesReachRemoteApplication", 1),
+    ("workflow-local-scrollback", f"{WORKFLOW}#terminalCenterSwipeKeepsLocalScrollbackWithoutMouseMode", 1),
     ("workflow-menu-workspaces-refresh", f"{WORKFLOW}#menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace", 1),
     ("workflow-tab-overview", f"{WORKFLOW}#tabOverviewSelectsTabDismissesAndRoutesInput", 1),
     ("termlib", "de.pandale.den.android.DenTermlibEmulatorTest", 5),

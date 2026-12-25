@@ -349,6 +349,8 @@ private class PrefixedRouteBridgeTransport(
     private val delegate: CbsshWorkspaceTransport,
     private val prefix: String,
 ) : RouteBridgeTransport {
+    override val supportsModeHistory: Boolean
+        get() = delegate.supportsModeHistory
     val commands = Collections.synchronizedList(mutableListOf<String>())
 
     override suspend fun exec(command: String): CommandResult {

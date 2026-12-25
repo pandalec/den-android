@@ -76,6 +76,7 @@ private const val LF_BYTE: Byte = 10
 private class FakeLeg(
     override val identity: SessionIdentity,
     private val events: MutableList<String>,
+    override val modeHistory: ByteArray = byteArrayOf(),
 ) : AttachLeg {
     val channel = Channel<ByteArray>(Channel.UNLIMITED)
     override val output: ReceiveChannel<ByteArray> = channel
@@ -189,6 +190,7 @@ private class FakeTransport(
     var attachGate: CompletableDeferred<Unit>? = null
     var eagerOutputFor: String? = null
     var eagerOutput: ByteArray? = null
+    var modeHistory: ByteArray = byteArrayOf()
 
     override suspend fun exec(command: String): CommandResult {
         events += "exec:$command"
@@ -230,7 +232,7 @@ private class FakeTransport(
         }
         attachStarted?.complete(Unit)
         attachGate?.await()
-        val leg = FakeLeg(identity, events).also { created -> legs += created }
+        val leg = FakeLeg(identity, events, modeHistory).also { created -> legs += created }
         if (identity.name == eagerOutputFor) {
             val eager = eagerOutput
             if (eager != null) {
@@ -274,10 +276,20 @@ private class RecordingListener : DenClientSessionListener {
     val stateChangedEvents = Channel<ControllerState>(Channel.UNLIMITED)
     val legsReady = Collections.synchronizedList(mutableListOf<ControllerState>())
     val terminalEvents = Collections.synchronizedList(mutableListOf<String>())
+    val modeHistories = Collections.synchronizedList(mutableListOf<Pair<String, ByteArray>>())
 
     override fun onLegsReady(state: ControllerState) {
         legsReady += state
         terminalEvents += "ready"
+    }
+
+    override fun onLegReset(session: String) {
+        terminalEvents += "reset:$session"
+    }
+
+    override fun onLegModeHistory(session: String, data: ByteArray) {
+        terminalEvents += "history:$session"
+        modeHistories += session to data
     }
 
     override fun onLegOutput(session: String, data: ByteArray) {
@@ -581,8 +593,46 @@ class DenClientSessionTest {
             byName,
         )
         assertEquals(1, listener.legsReady.size)
-        assertEquals("ready", listener.terminalEvents.first())
-        assertTrue(listener.terminalEvents.drop(1).all { event -> event.startsWith("output:") })
+        assertEquals(
+            listOf(
+                "ready",
+                "reset:${ROOT.name}",
+                "reset:${ALPHA.name}",
+                "reset:${EDITOR.name}",
+            ),
+            listener.terminalEvents.take(4),
+        )
+        assertTrue(listener.terminalEvents.drop(4).all { event -> event.startsWith("output:") })
+    }
+
+    @Test
+    fun modeHistoryPrecedesLiveOutput() = runSessionTest {
+        val transport = FakeTransport()
+        val history = "\u001b[?1002h\u001b[?1006h".encodeToByteArray()
+        transport.modeHistory = history
+        val listener = RecordingListener()
+        val session = newSession(transport, listener, nonceSequence(NONCE_ONE))
+
+        session.takeover(WORKSPACE, session.createRoute())
+
+        assertEquals(3, listener.modeHistories.size)
+        assertTrue(listener.modeHistories.all { it.second.contentEquals(history) })
+        assertEquals(
+            listOf(
+                "ready",
+                "reset:${ROOT.name}",
+                "history:${ROOT.name}",
+                "reset:${ALPHA.name}",
+                "history:${ALPHA.name}",
+                "reset:${EDITOR.name}",
+                "history:${EDITOR.name}",
+            ),
+            listener.terminalEvents.take(7),
+        )
+        val alpha = transport.legs.single { it.identity == ALPHA }
+        alpha.channel.trySend(byteArrayOf(7))
+        withTimeout(5_000) { listener.outputs.receive() }
+        assertEquals("output:${ALPHA.name}", listener.terminalEvents.last())
     }
 
     @Test
@@ -1167,8 +1217,19 @@ class DenClientSessionTest {
         )
         assertEquals(2, listener.legsReady.size)
         assertEquals(ROUTE_TWO, listener.legsReady.last().route)
-        assertEquals(listOf("ready", "ready"), listener.terminalEvents.take(2))
-        assertTrue(listener.terminalEvents.drop(2).all { event -> event.startsWith("output:") })
+        assertEquals(
+            listOf(
+                "ready",
+                "reset:${ROOT.name}",
+                "reset:${ALPHA.name}",
+                "reset:${EDITOR.name}",
+                "ready",
+                "reset:${ROOT.name}",
+                "reset:${ALPHA.name}",
+                "reset:${EDITOR.name}",
+            ),
+            listener.terminalEvents.filterNot { event -> event.startsWith("output:") },
+        )
         assertTrue(listener.routeClosed.isEmpty())
         assertTrue(listener.legClosed.isEmpty())
     }
@@ -1968,8 +2029,8 @@ class DenClientSessionTest {
             assertTrue(output.second.contentEquals(byteArrayOf(7, 8, 9)))
             assertEquals(2, listener.legsReady.size)
             assertEquals(
-                listOf("ready", "output:${LATE.name}"),
-                listener.terminalEvents.takeLast(2),
+                listOf("ready", "reset:${LATE.name}", "output:${LATE.name}"),
+                listener.terminalEvents.takeLast(3),
             )
         }
         assertEquals(1, listener.stateChanged.size)

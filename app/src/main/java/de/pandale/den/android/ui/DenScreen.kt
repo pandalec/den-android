@@ -394,12 +394,22 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                 key(terminal) {
                     Terminal(
                         terminalEmulator = terminal,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .terminalMouseWheel(
+                                terminal = terminal,
+                                enabled = state.mouseWheel,
+                                onWheel = viewModel::dispatchMouseWheel,
+                            ),
                         keyboardEnabled = true,
                         showSoftKeyboard = true,
                         modifierManager = viewModel.modifiers,
                         onImeVisibilityChanged = { visible -> imeVisible = visible },
-                        onPageGesture = { key -> viewModel.dispatchSpecialKey(key) },
+                        onPageGesture = if (state.mouseWheel) {
+                            null
+                        } else {
+                            { key -> viewModel.dispatchSpecialKey(key) }
+                        },
                         onPasteRequest = {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             val clip = clipboard.primaryClip

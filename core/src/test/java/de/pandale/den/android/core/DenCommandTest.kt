@@ -17,6 +17,10 @@ class DenCommandTest {
         assertEquals("'den' 'list' '--json'", DenCommand.list())
         assertEquals("'den' 'ping' '--json'", DenCommand.ping())
         assertEquals("'zmx' 'list' '--short'", DenCommand.zmxList())
+        assertEquals(
+            "'zmx' 'history' 'workspace-one:editor' '--vt' '--screen'",
+            DenCommand.zmxHistory(identity.name),
+        )
         assertEquals("'den' 'claim' 'workspace-one'", DenCommand.claim("workspace-one"))
         assertEquals("'den' 'focus' 'workspace-one'", DenCommand.focus("workspace-one"))
         assertEquals(
@@ -94,6 +98,7 @@ class DenCommandTest {
             assertThrows(IllegalArgumentException::class.java) { DenCommand.claim(name) }
             assertThrows(IllegalArgumentException::class.java) { DenCommand.focus(name) }
             assertThrows(IllegalArgumentException::class.java) { DenCommand.detachAllClients(name) }
+            assertThrows(IllegalArgumentException::class.java) { DenCommand.zmxHistory(name) }
             assertThrows(IllegalArgumentException::class.java) {
                 attach(identity.copy(name = name))
             }

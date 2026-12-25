@@ -7,6 +7,11 @@ object DenCommand {
 
     fun zmxList(): String = ShellQuote.command(listOf("zmx", "list", "--short"))
 
+    fun zmxHistory(session: String): String {
+        SessionName.requireValid(session)
+        return ShellQuote.command(listOf("zmx", "history", session, "--vt", "--screen"))
+    }
+
     fun routeBridge(route: ViewerRoute): String {
         return ShellQuote.command(
             listOf(

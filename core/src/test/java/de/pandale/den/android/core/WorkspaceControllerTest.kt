@@ -3,6 +3,7 @@ package de.pandale.den.android.core
 import java.io.IOException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -77,18 +78,22 @@ private class FakeTransport(
     var failAttach: String? = null
     var failExec: String? = null
     var hangExec: String? = null
+    var timeoutExec: String? = null
     var closeCount = 0
+    override var supportsModeHistory: Boolean = false
+    var modeHistory: String = ""
 
     override suspend fun exec(command: String): CommandResult {
         events += "exec:$command"
         execCommands += command
         if (command == hangExec) awaitCancellation()
+        if (command == timeoutExec) withTimeout(10) { awaitCancellation() }
         if (command == failExec) throw IOException("exec failure")
         val stdout = when (command) {
             DenCommand.ping() -> pingText
             DenCommand.list() -> rowsText
             DenCommand.zmxList() -> zmxText
-            else -> ""
+            else -> if (command.startsWith("'zmx' 'history'")) modeHistory else ""
         }
         return CommandResult(command, 0, stdout, "")
     }
@@ -176,6 +181,67 @@ class WorkspaceControllerTest {
             ),
             transport.events.subList(claimIndex, claimIndex + 7),
         )
+    }
+
+    @Test
+    fun takeoverRestoresModeHistoryWhenTransportSupportsIt() = runBlocking {
+        val transport = FakeTransport()
+        transport.supportsModeHistory = true
+        val history = "\u001b[?1002h\u001b[?1006h"
+        transport.modeHistory = history
+
+        val state = WorkspaceController(transport).takeover(WORKSPACE, ROUTE)
+
+        assertTrue(state.legs.all { it.modeHistory.contentEquals(history.encodeToByteArray()) })
+        assertEquals(
+            listOf(ROOT, ALPHA, EDITOR).map { DenCommand.zmxHistory(it.name) },
+            transport.execCommands.filter { it.startsWith("'zmx' 'history'") },
+        )
+        for (identity in listOf(ROOT, ALPHA, EDITOR)) {
+            val historyIndex = transport.events.indexOf("exec:${DenCommand.zmxHistory(identity.name)}")
+            val attachIndex = transport.events.indexOf("attach:${identity.name}")
+            assertTrue(historyIndex >= 0 && historyIndex < attachIndex)
+        }
+    }
+
+    @Test
+    fun modeHistoryTimeoutFallsBackToAttachWithoutHistory() = runBlocking {
+        val transport = FakeTransport()
+        transport.supportsModeHistory = true
+        transport.modeHistory = "\u001b[?1002h\u001b[?1006h"
+        transport.timeoutExec = DenCommand.zmxHistory(ROOT.name)
+
+        val state = WorkspaceController(transport).takeover(WORKSPACE, ROUTE)
+
+        assertEquals(3, state.legs.size)
+        assertTrue(state.legs.single { it.identity == ROOT }.modeHistory.isEmpty())
+        assertEquals(3, transport.attachIdentities.size)
+        assertTrue(
+            state.legs.filter { it.identity != ROOT }.all {
+                it.modeHistory.contentEquals(transport.modeHistory.encodeToByteArray())
+            },
+        )
+    }
+
+    @Test
+    fun callerTimeoutDuringModeHistoryAbortsBeforeAttach() {
+        val transport = FakeTransport()
+        transport.supportsModeHistory = true
+        transport.hangExec = DenCommand.zmxHistory(ROOT.name)
+        val controller = WorkspaceController(transport)
+
+        assertThrows(TimeoutCancellationException::class.java) {
+            runBlocking {
+                withTimeout(20) {
+                    controller.takeover(WORKSPACE, ROUTE)
+                }
+            }
+        }
+
+        assertTrue(transport.attachIdentities.isEmpty())
+        runBlocking {
+            assertNull(controller.state())
+        }
     }
 
     @Test

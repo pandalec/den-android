@@ -512,6 +512,8 @@ private class WorkspaceSessionTransport(
     private val prefix: String,
     private val observeBridges: Boolean = false,
 ) : RouteBridgeTransport {
+    override val supportsModeHistory: Boolean
+        get() = delegate.supportsModeHistory
     val commands = CopyOnWriteArrayList<String>()
     val bridges = CopyOnWriteArrayList<TeeRouteBridge>()
 

@@ -104,6 +104,8 @@ private class PrefixedRouteBridgeTransport(
     private val delegate: RouteBridgeTransport,
     private val prefix: String,
 ) : RouteBridgeTransport {
+    override val supportsModeHistory: Boolean
+        get() = delegate.supportsModeHistory
     override suspend fun exec(command: String): CommandResult {
         return delegate.exec(prefix + command)
     }

@@ -43,4 +43,5 @@ data class DenUiState(
     val clipboardMime: String? = null,
     val closeRequestedWorkspace: String? = null,
     val outputText: String = "",
+    val mouseWheel: Boolean = false,
 )

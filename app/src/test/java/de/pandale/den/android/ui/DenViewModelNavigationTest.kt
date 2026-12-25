@@ -15,11 +15,15 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.util.Collections
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.connectbot.terminal.TerminalDimensions
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,11 +41,17 @@ private const val ROWS =
     """[{"name":"ws-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000}]"""
 private const val ZMX = "ws-one\n"
 
-private class NavLeg(override val identity: SessionIdentity) : AttachLeg {
+private class NavLeg(
+    override val identity: SessionIdentity,
+    override val modeHistory: ByteArray = byteArrayOf(),
+) : AttachLeg {
     override val output = Channel<ByteArray>(Channel.UNLIMITED)
+    val inputs = mutableListOf<ByteArray>()
     var closed = false
 
-    override suspend fun writeInput(data: ByteArray) = Unit
+    override suspend fun writeInput(data: ByteArray) {
+        inputs += data.copyOf()
+    }
 
     override suspend fun resize(
         widthChars: Int,
@@ -92,6 +102,8 @@ private class NavTransport : RouteBridgeTransport {
     var failDetachViewer = false
     var failList = false
     var failRoute = false
+    var modeHistory: ByteArray = byteArrayOf()
+    var eagerOutput: ByteArray? = null
 
     override suspend fun exec(command: String): CommandResult {
         if (failList && command == DenCommand.list()) {
@@ -111,7 +123,10 @@ private class NavTransport : RouteBridgeTransport {
     }
 
     override suspend fun attach(command: String, identity: SessionIdentity): AttachLeg {
-        return NavLeg(identity).also { legs += it }
+        return NavLeg(identity, modeHistory).also { leg ->
+            legs += leg
+            eagerOutput?.let { leg.output.trySend(it) }
+        }
     }
 
     override suspend fun openRouteBridge(command: String): RouteBridge {
@@ -127,14 +142,20 @@ private class NavTransport : RouteBridgeTransport {
 }
 
 private class NavTerminalFactory : DenTerminalFactory {
+    val writes = Collections.synchronizedList(mutableListOf<Pair<String, ByteArray>>())
+    val keyboardInputs = Collections.synchronizedMap(mutableMapOf<String, (ByteArray) -> Unit>())
+
     override fun create(
         session: String,
         onKeyboardInput: (ByteArray) -> Unit,
         onResize: (TerminalDimensions) -> Unit,
     ): DenTerminal {
+        keyboardInputs[session] = onKeyboardInput
         return object : DenTerminal {
             override val emulator = null
-            override fun writeInput(data: ByteArray) = Unit
+            override fun writeInput(data: ByteArray) {
+                writes += session to data.copyOf()
+            }
             override fun pasteText(text: String) = Unit
             override fun close() = Unit
         }
@@ -331,19 +352,213 @@ class DenViewModelNavigationTest {
         }
     }
 
+    @Test
+    fun modeHistoryEnablesWheelBeforeLiveOutput() = runBlocking {
+        val transport = NavTransport()
+        transport.modeHistory = "\u001b[?1002h\u001b[?1006h".encodeToByteArray()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            assertTrue(target.state.value.mouseWheel)
+            val leg = transport.legs.single()
+            val report = sgrWheelReport(4, 6, true)
+
+            target.dispatchMouseWheel(4, 6, true)
+
+            awaitUntil(target) { leg.inputs.any { input -> input.contentEquals(report) } }
+            assertArrayEquals(report, leg.inputs.single())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun mouseWheelFollowsModeAndDisabledReportsAreNotWritten() = runBlocking {
+        val transport = NavTransport()
+        val eventStarted = CompletableDeferred<Unit>()
+        val releaseEvents = CompletableDeferred<Unit>()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            terminalEventGate = {
+                eventStarted.complete(Unit)
+                releaseEvents.await()
+            },
+        )
+        try {
+            attachWorkspace(target)
+            val leg = transport.legs.single()
+            assertFalse(target.state.value.mouseWheel)
+
+            leg.output.send("\u001b[?1002".encodeToByteArray())
+            leg.output.send("h\u001b[?1006h".encodeToByteArray())
+            awaitUntil(target) { it.mouseWheel }
+
+            val firstReport = sgrWheelReport(7, 13, true)
+            target.dispatchMouseWheel(7, 13, true)
+            withTimeout(5_000) { eventStarted.await() }
+            assertTrue(leg.inputs.isEmpty())
+
+            leg.output.send("\u001b[?1006l".encodeToByteArray())
+            awaitUntil(target) { !it.mouseWheel }
+            target.dispatchMouseWheel(9, 9, false)
+
+            leg.output.send("\u001b[?1000;1006h".encodeToByteArray())
+            awaitUntil(target) { it.mouseWheel }
+            val secondReport = sgrWheelReport(2, 3, false)
+            target.dispatchMouseWheel(2, 3, false)
+            releaseEvents.complete(Unit)
+            awaitUntil(target) { leg.inputs.any { input -> input.contentEquals(secondReport) } }
+
+            assertEquals(2, leg.inputs.size)
+            assertArrayEquals(firstReport, leg.inputs[0])
+            assertArrayEquals(secondReport, leg.inputs[1])
+        } finally {
+            releaseEvents.complete(Unit)
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun mouseWheelEnabledAtDispatchIsRevalidatedBeforeWrite() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val eventStarted = CompletableDeferred<Unit>()
+        val releaseEvents = CompletableDeferred<Unit>()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            terminalFactory = terminalFactory,
+            terminalEventGate = {
+                eventStarted.complete(Unit)
+                releaseEvents.await()
+            },
+        )
+        try {
+            attachWorkspace(target)
+            val leg = transport.legs.single()
+            leg.output.send("\u001b[?1002;1006h".encodeToByteArray())
+            awaitUntil(target) { it.mouseWheel }
+
+            val report = sgrWheelReport(7, 13, true)
+            target.dispatchMouseWheel(7, 13, true)
+            withTimeout(5_000) { eventStarted.await() }
+            leg.output.send("\u001b[?1006l".encodeToByteArray())
+            awaitUntil(target) { !it.mouseWheel }
+            releaseEvents.complete(Unit)
+
+            val keyboardInput = byteArrayOf(65)
+            terminalFactory.keyboardInputs.getValue(leg.identity.name).invoke(keyboardInput)
+            awaitUntil(target) { leg.inputs.any { input -> input.contentEquals(keyboardInput) } }
+
+            assertEquals(1, leg.inputs.size)
+            assertArrayEquals(keyboardInput, leg.inputs.single())
+        } finally {
+            releaseEvents.complete(Unit)
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun eagerOutputOverridesPrefetchedModeHistoryBeforePublication() = runBlocking {
+        val transport = NavTransport()
+        transport.modeHistory = "\u001b[?1002h\u001b[?1006h".encodeToByteArray()
+        val eagerOutput = "\u001b[?1006l".encodeToByteArray()
+        transport.eagerOutput = eagerOutput
+        val terminalFactory = NavTerminalFactory()
+        val publicationStarted = CompletableDeferred<Unit>()
+        val releasePublication = CompletableDeferred<Unit>()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            terminalFactory = terminalFactory,
+            attachPublicationGate = {
+                publicationStarted.complete(Unit)
+                releasePublication.await()
+            },
+        )
+        try {
+            val attach = launch { attachWorkspace(target) }
+            withTimeout(5_000) { publicationStarted.await() }
+            withTimeout(5_000) {
+                while (synchronized(terminalFactory.writes) { terminalFactory.writes.isEmpty() }) {
+                    delay(10)
+                }
+            }
+
+            assertFalse(target.state.value.page == DenPage.ATTACHED)
+            val write = synchronized(terminalFactory.writes) { terminalFactory.writes.single() }
+            assertEquals(transport.legs.single().identity.name, write.first)
+            assertArrayEquals(eagerOutput, write.second)
+            releasePublication.complete(Unit)
+            attach.join()
+
+            assertFalse(target.state.value.mouseWheel)
+            assertEquals(1, terminalFactory.writes.size)
+        } finally {
+            releasePublication.complete(Unit)
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun reconnectWithEmptyHistoryClearsPreviousMouseMode() = runBlocking {
+        val first = NavTransport()
+        first.modeHistory = "\u001b[?1002h\u001b[?1006h".encodeToByteArray()
+        val second = NavTransport()
+        var transportCount = 0
+        val terminalFactory = NavTerminalFactory()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            first,
+            transportFactory = { if (transportCount++ == 0) first else second },
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            assertTrue(target.state.value.mouseWheel)
+
+            target.reconnect()
+
+            awaitUntil(target) { state ->
+                second.legs.isNotEmpty() && !state.busy && !state.mouseWheel
+            }
+            target.dispatchMouseWheel(4, 6, true)
+            val leg = second.legs.single()
+            val keyboardInput = byteArrayOf(66)
+            terminalFactory.keyboardInputs.getValue(leg.identity.name).invoke(keyboardInput)
+            awaitUntil(target) { leg.inputs.any { input -> input.contentEquals(keyboardInput) } }
+            assertEquals(1, leg.inputs.size)
+            assertArrayEquals(keyboardInput, leg.inputs.single())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
     private fun viewModel(
         store: ViewModelStore,
         transport: NavTransport,
         reconnectStore: ReconnectStore = InMemoryReconnectStore(),
+        transportFactory: () -> NavTransport = { transport },
+        terminalFactory: DenTerminalFactory = NavTerminalFactory(),
+        terminalEventGate: suspend () -> Unit = {},
+        attachPublicationGate: suspend () -> Unit = {},
     ): DenViewModel {
         val factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return modelClass.cast(
                     DenViewModel(
-                        terminalFactory = NavTerminalFactory(),
+                        terminalFactory = terminalFactory,
                         hostKeyStore = InMemoryDenHostKeyStore(),
                         reconnectStore = reconnectStore,
-                        transportFactory = { transport },
+                        transportFactory = { config -> transportFactory() },
+                        terminalEventGate = terminalEventGate,
+                        attachPublicationGate = attachPublicationGate,
                     ),
                 )!!
             }

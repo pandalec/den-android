@@ -54,6 +54,15 @@ private sealed interface TerminalEvent {
         val data: ByteArray,
     ) : TerminalEvent
 
+    data class MouseWheel(
+        override val session: DenClientSession,
+        override val routePath: String,
+        override val sessionName: String,
+        val column: Int,
+        val row: Int,
+        val up: Boolean,
+    ) : TerminalEvent
+
     data class Resize(
         override val session: DenClientSession,
         override val routePath: String,
@@ -64,6 +73,7 @@ private sealed interface TerminalEvent {
 
 internal class OrderedEventPump<T>(
     scope: CoroutineScope,
+    private val beforeHandle: suspend () -> Unit = {},
     private val handler: suspend (T) -> Unit,
 ) {
     private val events = Channel<T>(Channel.UNLIMITED)
@@ -72,6 +82,7 @@ internal class OrderedEventPump<T>(
         scope.launch {
             for (event in events) {
                 try {
+                    beforeHandle()
                     handler(event)
                 } catch (_: CancellationException) {
                     coroutineContext.ensureActive()
@@ -89,12 +100,14 @@ internal class OrderedEventPump<T>(
     }
 }
 
-class DenViewModel(
+class DenViewModel internal constructor(
     private val terminalFactory: DenTerminalFactory = TermlibTerminalFactory(),
     private val hostKeyStore: DenHostKeyStore = InMemoryDenHostKeyStore(),
     private val knownHostStore: KnownHostStore = InMemoryKnownHostStore(),
     private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
+    private val terminalEventGate: suspend () -> Unit = {},
+    private val attachPublicationGate: suspend () -> Unit = {},
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
         CbsshWorkspaceTransport.connect(it)
     },
@@ -103,6 +116,7 @@ class DenViewModel(
     private val operationMutex = Mutex()
     private val lifecycleLock = Any()
     private val buffers = LegOutputBuffers(LEG_BUFFER_BYTES)
+    private val mouseModes = TerminalMouseModeTracker()
     private val terminals = DenTerminalRegistry(
         terminalFactory,
         ::onTerminalKeyboardInput,
@@ -140,7 +154,7 @@ class DenViewModel(
 
     private var generationCounter = 0L
 
-    private val terminalEvents = OrderedEventPump<TerminalEvent>(scope, ::handleTerminalEvent)
+    private val terminalEvents = OrderedEventPump(scope, terminalEventGate, ::handleTerminalEvent)
 
     private fun nextGeneration(): Long = synchronized(lifecycleLock) { ++generationCounter }
 
@@ -152,13 +166,37 @@ class DenViewModel(
                 if (isStale()) {
                     return
                 }
+                mouseModes.retain(state.legs.map { it.identity.name }.toSet())
                 terminals.sync(state.legs)
             }
 
-            override fun onLegOutput(session: String, data: ByteArray) {
-                if (isStale() || currentRoutePath == null) {
+            override fun onLegReset(session: String) {
+                if (isStale()) {
                     return
                 }
+                mouseModes.reset(session)
+                val current = mutableState.value
+                if (current.page == DenPage.ATTACHED && current.selectedTab == session) {
+                    mutableState.update { it.copy(mouseWheel = false) }
+                }
+            }
+
+            override fun onLegModeHistory(session: String, data: ByteArray) {
+                if (isStale()) {
+                    return
+                }
+                val mouseWheel = mouseModes.accept(session, data)
+                val current = mutableState.value
+                if (current.page == DenPage.ATTACHED && current.selectedTab == session) {
+                    mutableState.update { it.copy(mouseWheel = mouseWheel) }
+                }
+            }
+
+            override fun onLegOutput(session: String, data: ByteArray) {
+                if (isStale()) {
+                    return
+                }
+                val mouseWheel = mouseModes.accept(session, data)
                 try {
                     if (!terminals.append(session, data)) {
                         mutableState.update {
@@ -174,7 +212,10 @@ class DenViewModel(
                 val current = mutableState.value
                 if (current.page == DenPage.ATTACHED && current.selectedTab == session) {
                     mutableState.update {
-                        it.copy(outputText = buffers.snapshotText(session, PREVIEW_BYTES))
+                        it.copy(
+                            outputText = buffers.snapshotText(session, PREVIEW_BYTES),
+                            mouseWheel = mouseWheel,
+                        )
                     }
                 }
             }
@@ -250,6 +291,7 @@ class DenViewModel(
                             },
                             selectedTab = selected,
                             outputText = buffers.snapshotText(selected, PREVIEW_BYTES),
+                            mouseWheel = mouseModes.enabled(selected),
                         )
                     }
                 }
@@ -304,6 +346,17 @@ class DenViewModel(
         val emulator = terminals.terminal(session) ?: return
         emulator.dispatchKey(modifiers.modifierMask(), keyCode)
         modifiers.clearTransients()
+    }
+
+    fun dispatchMouseWheel(column: Int, row: Int, up: Boolean) {
+        val sessionName = mutableState.value.selectedTab ?: return
+        if (!mouseModes.enabled(sessionName)) {
+            return
+        }
+        val (current, routePath) = terminalEventTarget() ?: return
+        terminalEvents.send(
+            TerminalEvent.MouseWheel(current, routePath, sessionName, column, row, up),
+        )
     }
 
     fun selectKnownHost(entry: KnownHost) {
@@ -534,6 +587,7 @@ class DenViewModel(
                         newSession.select(restore.selectedTab)
                         attached = checkNotNull(newSession.state())
                     }
+                    attachPublicationGate()
                     mutableState.update { current ->
                         current.withAttached(attached).copy(
                             form = current.form.copy(
@@ -645,6 +699,7 @@ class DenViewModel(
             buffers.clear()
             try {
                 val attached = current.takeover(workspace, route)
+                attachPublicationGate()
                 mutableState.update { it.withAttached(attached) }
                 val saveFailure = saveReconnectStore(
                     attached.plan.workspace,
@@ -683,7 +738,7 @@ class DenViewModel(
                             clearFailure?.let { failure -> "; could not clear auto reconnect: $failure" }.orEmpty(),
                     )
                 }
-                terminals.clear()
+                clearTerminals()
             }
         }
     }
@@ -703,6 +758,7 @@ class DenViewModel(
                     it.copy(
                         selectedTab = tab.identity.name,
                         outputText = buffers.snapshotText(tab.identity.name, PREVIEW_BYTES),
+                        mouseWheel = mouseModes.enabled(tab.identity.name),
                     )
                 }
                 val workspace = mutableState.value.workspace
@@ -736,6 +792,7 @@ class DenViewModel(
                 freshTransport = transport
                 val attached = current.reconnect(transport)
                 handedOff = true
+                attachPublicationGate()
                 mutableState.update { it.withAttached(attached) }
                 val saveFailure = saveReconnectStore(
                     attached.plan.workspace,
@@ -780,7 +837,7 @@ class DenViewModel(
                                 clearFailure?.let { failure -> "; could not clear auto reconnect: $failure" }.orEmpty(),
                         )
                     }
-                    terminals.clear()
+                    clearTerminals()
                 } else {
                     mutableState.update {
                         it.copy(errorText = "Reconnect failed: ${error.describe()}")
@@ -824,7 +881,7 @@ class DenViewModel(
             try {
                 val workspaces = current.listWorkspaces()
                 buffers.clear()
-                terminals.clear()
+                clearTerminals()
                 mutableState.update {
                     it.copy(
                         page = DenPage.WORKSPACES,
@@ -912,7 +969,13 @@ class DenViewModel(
                 outputText = "",
             )
         }
+        clearTerminals()
+    }
+
+    private fun clearTerminals() {
+        mouseModes.clear()
         terminals.clear()
+        mutableState.update { it.copy(mouseWheel = false) }
     }
 
     private fun onTerminalKeyboardInput(sessionName: String, data: ByteArray) {
@@ -941,11 +1004,20 @@ class DenViewModel(
         val current = event.session
         val operation = when (event) {
             is TerminalEvent.Input -> "input"
+            is TerminalEvent.MouseWheel -> "input"
             is TerminalEvent.Resize -> "resize"
         }
         try {
             when (event) {
                 is TerminalEvent.Input -> current.writeInput(event.sessionName, event.data)
+                is TerminalEvent.MouseWheel -> {
+                    if (mouseModes.enabled(event.sessionName)) {
+                        current.writeInput(
+                            event.sessionName,
+                            sgrWheelReport(event.column, event.row, event.up),
+                        )
+                    }
+                }
                 is TerminalEvent.Resize -> current.resize(
                     event.sessionName,
                     event.dimensions.columns,
@@ -1039,6 +1111,7 @@ class DenViewModel(
     }
 
     private fun DenUiState.withAttached(attached: ControllerState): DenUiState {
+        mouseModes.retain(attached.legs.map { it.identity.name }.toSet())
         terminals.sync(attached.legs)
         val selected = attached.selected.identity.name
         currentRoutePath = attached.route.path
@@ -1053,6 +1126,7 @@ class DenViewModel(
             errorText = null,
             clipboardMime = null,
             outputText = buffers.snapshotText(selected, PREVIEW_BYTES),
+            mouseWheel = mouseModes.enabled(selected),
             listError = null,
         )
     }
@@ -1077,7 +1151,7 @@ class DenViewModel(
             existing
         }
         currentRoutePath = null
-        terminals.clear()
+        clearTerminals()
         terminalEvents.close()
         if (current == null) {
             scope.cancel()

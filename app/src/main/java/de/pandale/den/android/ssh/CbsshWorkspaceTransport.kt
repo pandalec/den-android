@@ -45,6 +45,7 @@ class SshHostKeyUnknownException(
 class CbsshWorkspaceTransport private constructor(
     private val client: SshClient,
 ) : RouteBridgeTransport {
+    override val supportsModeHistory: Boolean = true
     private val closed = AtomicBoolean(false)
 
     companion object {

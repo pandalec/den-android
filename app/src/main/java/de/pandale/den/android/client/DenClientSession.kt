@@ -48,6 +48,10 @@ interface RouteBridgeTransport : WorkspaceTransport {
 interface DenClientSessionListener {
     fun onLegsReady(state: ControllerState) {}
 
+    fun onLegReset(session: String) {}
+
+    fun onLegModeHistory(session: String, data: ByteArray) {}
+
     fun onLegOutput(session: String, data: ByteArray) {}
 
     fun onStatus(session: String, status: String) {}
@@ -689,6 +693,10 @@ class DenClientSession internal constructor(
     private fun startDrainsLocked(running: RunningRoute, state: ControllerState) {
         for (leg in state.legs) {
             if (running.drainedLegs.add(leg.identity)) {
+                listener.onLegReset(leg.identity.name)
+                if (leg.modeHistory.isNotEmpty()) {
+                    listener.onLegModeHistory(leg.identity.name, leg.modeHistory)
+                }
                 running.jobScope.launch {
                     drainLeg(running.generation, leg)
                 }

@@ -1,8 +1,13 @@
 package de.pandale.den.android.core
 
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,12 +34,16 @@ class ClaimedByOtherException(message: String) : IOException(message)
 interface AttachLeg {
     val identity: SessionIdentity
     val output: ReceiveChannel<ByteArray>
+    val modeHistory: ByteArray
+        get() = byteArrayOf()
     suspend fun writeInput(data: ByteArray)
     suspend fun resize(widthChars: Int, heightRows: Int, widthPixels: Int, heightPixels: Int): Boolean
     suspend fun close()
 }
 
 interface WorkspaceTransport {
+    val supportsModeHistory: Boolean
+        get() = false
     suspend fun exec(command: String): CommandResult
     suspend fun attach(command: String, identity: SessionIdentity): AttachLeg
     suspend fun close()
@@ -80,7 +89,7 @@ class WorkspaceController(
             for (identity in fresh.legs) {
                 attempted += identity
                 transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
-                val leg = transport.attach(DenCommand.attachExisting(identity, route), identity)
+                val leg = attachLeg(transport, DenCommand.attachExisting(identity, route), identity)
                 legs += leg
             }
             currentPlan = fresh
@@ -139,7 +148,7 @@ class WorkspaceController(
                 transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
                 while (true) {
                     try {
-                        val leg = transport.attach(DenCommand.attachExisting(identity, route), identity)
+                        val leg = attachLeg(transport, DenCommand.attachExisting(identity, route), identity)
                         legs += leg
                         break
                     } catch (error: ClaimedByOtherException) {
@@ -187,7 +196,7 @@ class WorkspaceController(
             for (identity in missing) {
                 attemptedNew += identity
                 transport.exec(DenCommand.detachAllClients(identity.name)).requireSuccess()
-                addedLegs += transport.attach(DenCommand.attachExisting(identity, route), identity)
+                addedLegs += attachLeg(transport, DenCommand.attachExisting(identity, route), identity)
             }
         } catch (error: Throwable) {
             withContext(NonCancellable) {
@@ -307,6 +316,37 @@ class WorkspaceController(
                 transport.exec(DenCommand.detachViewer(identity.name, route)).requireSuccess()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private suspend fun attachLeg(
+        transport: WorkspaceTransport,
+        command: String,
+        identity: SessionIdentity,
+    ): AttachLeg {
+        if (!transport.supportsModeHistory) {
+            return transport.attach(command, identity)
+        }
+        val history = try {
+            coroutineScope {
+                transport.exec(DenCommand.zmxHistory(identity.name)).requireSuccess().stdout.toByteArray()
+            }
+        } catch (error: TimeoutCancellationException) {
+            if (!currentCoroutineContext().isActive) {
+                throw error
+            }
+            byteArrayOf()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            byteArrayOf()
+        }
+        val leg = transport.attach(command, identity)
+        if (history.isEmpty()) {
+            return leg
+        }
+        return object : AttachLeg by leg {
+            override val modeHistory: ByteArray = history
         }
     }
 

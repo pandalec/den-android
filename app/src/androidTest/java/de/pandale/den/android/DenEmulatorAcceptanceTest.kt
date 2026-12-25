@@ -583,6 +583,130 @@ class DenEmulatorAcceptanceTest {
     }
 
     @Test
+    fun terminalMouseWheelGesturesReachRemoteApplication() {
+        val workspace = "android-emulator-wheel-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            hideIme()
+            startRemoteMouseReporter()
+            awaitState(15_000) { it.mouseWheel }
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(center.x, center.y * 0.35f),
+                    Offset(center.x, center.y * 0.75f),
+                    1000,
+                )
+            }
+            awaitState(15_000) { it.outputText.contains("1b5b3c3634") }
+            captureScreenshot("shot-mouse-wheel-up.png")
+
+            startRemoteMouseReporter()
+            awaitState(15_000) { it.mouseWheel }
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(center.x, center.y * 0.75f),
+                    Offset(center.x, center.y * 0.35f),
+                    1000,
+                )
+            }
+            awaitState(15_000) { it.outputText.contains("1b5b3c3635") }
+            captureScreenshot("shot-mouse-wheel-down.png")
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
+    fun terminalCenterSwipeKeepsLocalScrollbackWithoutMouseMode() {
+        val workspace = "android-emulator-local-scroll-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+
+            hideIme()
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+            typeText(
+                emulator,
+                "for i in \$(seq 1 100); do if [ \$((i % 2)) -eq 0 ]; then " +
+                    "echo \"EVEN-\$i-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\"; " +
+                    "else echo \"ODD-\$i-abcdefghijklmnopqrstuvwxyz\"; fi; done",
+            )
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState { it.outputText.contains("EVEN-100") }
+            assertFalse(viewModel.state.value.mouseWheel)
+            val releaseFile = "/tmp/$workspace-key-reporter-release"
+            startRemoteKeyReporter(releaseFile)
+            composeRule.waitForIdle()
+            val initial = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            Thread.sleep(120)
+            val before = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            assertTrue(bitmapDifference(initial, before, top = 72, bottom = 240) < 200)
+            captureScreenshot("shot-local-scrollback-before.png")
+
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(center.x, center.y * 0.25f),
+                    Offset(center.x, center.y * 1.75f),
+                    1000,
+                )
+            }
+            composeRule.waitForIdle()
+            val after = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            val difference = bitmapDifference(before, after, top = 72, bottom = 240)
+            captureScreenshot("shot-local-scrollback-after.png")
+            assertTrue("local scroll bitmap difference=$difference", difference > 500)
+            captureScreenshot("shot-local-scrollback.png")
+            runBlocking {
+                current.exec(ShellQuote.command(listOf("touch", releaseFile))).requireSuccess()
+            }
+            awaitState { it.outputText.contains("NO_INPUT") }
+            runBlocking {
+                current.exec(ShellQuote.command(listOf("rm", "-f", releaseFile))).requireSuccess()
+            }
+
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(center.x, center.y * 1.75f),
+                    Offset(center.x, center.y * 0.25f),
+                    1000,
+                )
+            }
+            typeText(emulator, "echo LOCAL_OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(15_000) { it.outputText.contains("\rLOCAL_OK\r\n") }
+        } finally {
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
     fun menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace() {
         val suffix = System.currentTimeMillis()
         val workspace = "android-emulator-back-$suffix"
@@ -888,12 +1012,17 @@ class DenEmulatorAcceptanceTest {
         throw AssertionError("remote size did not satisfy predicate: latest=$latest previous=$previous")
     }
 
-    private fun startRemoteKeyReporter() {
+    private fun startRemoteKeyReporter(releaseFile: String? = null) {
         val session = viewModel.state.value.selectedTab
             ?: throw AssertionError("no selected terminal")
         val emulator = viewModel.terminalFor(session)
             ?: throw AssertionError("no termlib emulator for $session")
-        val script = "import os,tty,select\n" +
+        val releaseGate = if (releaseFile == null) {
+            ""
+        } else {
+            "while not os.path.exists('$releaseFile'):\n time.sleep(0.05)\n"
+        }
+        val script = "import os,tty,select,time\n" +
             "settings=tty.tcgetattr(0)\n" +
             "tty.setraw(0)\n" +
             "data=b''\n" +
@@ -902,11 +1031,55 @@ class DenEmulatorAcceptanceTest {
             " if not ready: break\n" +
             " data+=os.read(0,1024)\n" +
             "tty.tcsetattr(0,tty.TCSAFLUSH,settings)\n" +
+            releaseGate +
+            "print(data.hex() or \"NO_INPUT\")\n"
+        val encoded = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
+        typeText(emulator, "python3 -c \"$(echo $encoded | base64 -d)\"")
+        emulator.dispatchKey(0, KEY_ENTER)
+        Thread.sleep(750)
+    }
+
+    private fun startRemoteMouseReporter() {
+        val session = viewModel.state.value.selectedTab
+            ?: throw AssertionError("no selected terminal")
+        val emulator = viewModel.terminalFor(session)
+            ?: throw AssertionError("no termlib emulator for $session")
+        val script = "import os,tty,select\n" +
+            "settings=tty.tcgetattr(0)\n" +
+            "tty.setraw(0)\n" +
+            "os.write(1,b'\\x1b[?1002h\\x1b[?1006h')\n" +
+            "data=b''\n" +
+            "while True:\n" +
+            " ready,_,_=select.select([0],[],[],1)\n" +
+            " if not ready: break\n" +
+            " data+=os.read(0,1024)\n" +
+            "tty.tcsetattr(0,tty.TCSAFLUSH,settings)\n" +
+            "os.write(1,b'\\x1b[?1006l\\x1b[?1002l')\n" +
             "print(data.hex())\n"
         val encoded = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
         typeText(emulator, "python3 -c \"$(echo $encoded | base64 -d)\"")
         emulator.dispatchKey(0, KEY_ENTER)
         Thread.sleep(750)
+    }
+
+    private fun bitmapDifference(
+        first: Bitmap,
+        second: Bitmap,
+        top: Int = 0,
+        bottom: Int = first.height,
+    ): Int {
+        if (first.width != second.width || first.height != second.height) {
+            throw AssertionError("screenshot dimensions changed")
+        }
+        var differences = 0
+        for (y in top until minOf(bottom, first.height) step 2) {
+            for (x in 0 until first.width step 2) {
+                if (first.getPixel(x, y) != second.getPixel(x, y)) {
+                    differences += 1
+                }
+            }
+        }
+        return differences
     }
 
     private fun clickTab(title: String) {
@@ -1208,6 +1381,8 @@ private class FixtureTransport(
     private val delegate: CbsshWorkspaceTransport,
     private val prefix: String,
 ) : WorkspaceTransport {
+    override val supportsModeHistory: Boolean
+        get() = delegate.supportsModeHistory
     override suspend fun exec(command: String): CommandResult {
         return delegate.exec(prefix + command)
     }
