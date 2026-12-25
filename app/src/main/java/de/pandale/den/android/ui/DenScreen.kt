@@ -284,6 +284,12 @@ private fun ConnectPage(
                                 )
                             }
                             OutlinedButton(
+                                onClick = viewModel::copyKeyguardPublicKey,
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.keyguard_copy_key))
+                            }
+                            OutlinedButton(
                                 onClick = viewModel::clearKeyguardKey,
                                 enabled = !state.busy,
                             ) {

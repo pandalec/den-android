@@ -27,7 +27,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -133,6 +135,11 @@ class DenViewModel internal constructor(
     private val operationMutex = Mutex()
     private val lifecycleLock = Any()
     private var hostResumeGeneration = 0L
+
+    private val mutableKeyguardInteraction = MutableSharedFlow<android.app.PendingIntent>(
+        extraBufferCapacity = 1,
+    )
+    val keyguardInteraction: SharedFlow<android.app.PendingIntent> = mutableKeyguardInteraction
 
     @Volatile
     private var hostResumed = false
@@ -630,30 +637,9 @@ class DenViewModel internal constructor(
             try {
                 agent.bind()
                 val (keyId, description) = agent.selectKey()
-                val sshPublicKey = agent.getSshPublicKey(keyId)
-                val parsed = OpenSshPublicKey.parse(sshPublicKey)
-                val entry = KeyguardKeyEntry(
-                    keyId = keyId,
-                    description = description,
-                    publicKeyType = parsed.type,
-                    publicKeyBlob = parsed.encoded,
-                )
-                val host = mutableState.value.form.host.trim()
-                val port = mutableState.value.form.port.trim().toIntOrNull() ?: 22
-                store.save(host, port, entry)
-                mutableState.update { current ->
-                    current.copy(
-                        form = current.form.copy(
-                            keyguardEntry = entry,
-                            errors = current.form.errors - ConnectField.KEYGUARD_KEY,
-                        ),
-                        connectError = null,
-                    )
-                }
+                completeKeyguardKeySelection(agent, store, keyId, description)
             } catch (error: KeyguardUserInteractionRequired) {
-                mutableState.update {
-                    it.copy(connectError = "Please confirm the key selection in Keyguard")
-                }
+                mutableKeyguardInteraction.emit(error.pendingIntent)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -664,8 +650,70 @@ class DenViewModel internal constructor(
         }
     }
 
+    fun onKeyguardKeySelected(keyId: String, description: String) {
+        val agent = keyguardAgent ?: return
+        val store = keyguardKeyStore ?: return
+        if (cleared || session != null || mutableState.value.busy) {
+            return
+        }
+        launchOperation {
+            try {
+                completeKeyguardKeySelection(agent, store, keyId, description)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(connectError = "Keyguard key selection failed: ${error.message}")
+                }
+            }
+        }
+    }
+
+    private suspend fun completeKeyguardKeySelection(
+        agent: KeyguardAgent,
+        store: KeyguardKeyStore,
+        keyId: String,
+        description: String,
+    ) {
+        val sshPublicKey = agent.getSshPublicKey(keyId)
+        val parsed = OpenSshPublicKey.parse(sshPublicKey)
+        val entry = KeyguardKeyEntry(
+            keyId = keyId,
+            description = description,
+            publicKeyType = parsed.type,
+            publicKeyBlob = parsed.encoded,
+        )
+        val host = mutableState.value.form.host.trim()
+        val port = mutableState.value.form.port.trim().toIntOrNull() ?: 22
+        store.save(host, port, entry)
+        mutableState.update { current ->
+            current.copy(
+                form = current.form.copy(
+                    keyguardEntry = entry,
+                    errors = current.form.errors - ConnectField.KEYGUARD_KEY,
+                ),
+                connectError = null,
+            )
+        }
+    }
+
     fun clearKeyguardKey() = updateForm(ConnectField.KEYGUARD_KEY) {
         it.copy(keyguardEntry = null)
+    }
+
+    fun copyKeyguardPublicKey() {
+        val entry = mutableState.value.form.keyguardEntry ?: return
+        try {
+            val publicKey = org.connectbot.sshlib.PublicKey(entry.publicKeyType, entry.publicKeyBlob)
+            val openSshFormat = OpenSshPublicKey.format(publicKey)
+            val comment = entry.description.ifEmpty { entry.keyId }
+            clipboardPort.copyText("$openSshFormat $comment")
+            mutableState.update { it.copy(clipboardMime = "text/plain", errorText = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Clipboard copy failed: ${error.describe()}")
+            }
+        }
     }
 
     fun onHostKeyChange(value: String) = updateForm(ConnectField.HOST_KEY) { it.copy(hostKey = value) }

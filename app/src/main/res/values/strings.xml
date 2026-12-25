@@ -32,6 +32,7 @@
     <string name="connect_auth_keyguard">Keyguard</string>
     <string name="keyguard_select_key">Select key from Keyguard</string>
     <string name="keyguard_change_key">Change</string>
+    <string name="keyguard_copy_key">Copy public key</string>
     <string name="connect_private_key">OpenSSH private key</string>
     <string name="connect_password">SSH password</string>
     <string name="connect_host_key">Pinned OpenSSH host key (optional for password)</string>
