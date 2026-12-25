@@ -21,6 +21,7 @@ SUITES = [
     ("workflow-theme", f"{WORKFLOW}#themeSelectionChangesColorsAndPersistsAfterActivityReload", 1),
     ("workflow-host-key-rejection", f"{WORKFLOW}#wrongPinnedHostKeyShowsVisibleError", 1),
     ("workflow-host-close", f"{WORKFLOW}#hostCloseRequestCausesVisibleAutoDetach", 1),
+    ("workflow-status-row", f"{WORKFLOW}#terminalStatusMessagesStayOutOfTerminalView", 1),
     ("workflow-terminal-direct", f"{WORKFLOW}#terminalKeysPasteAndResizeReachRemoteShell", 1),
     ("workflow-extra-keys", f"{WORKFLOW}#extraKeysEditRemoteShellInput", 1),
     ("workflow-keyboard-insets", f"{WORKFLOW}#keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows", 1),

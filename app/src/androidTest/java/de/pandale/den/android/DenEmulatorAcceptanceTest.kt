@@ -372,6 +372,65 @@ class DenEmulatorAcceptanceTest {
     }
 
     @Test
+    fun terminalStatusMessagesStayOutOfTerminalView() {
+        val workspace = "android-emulator-status-${System.currentTimeMillis()}"
+        val tabs = listOf("vibe")
+        val session = "$workspace:vibe"
+        var fixture: FixtureTransport? = null
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellTabs(created, workspace, tabs)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
+            runBlocking { awaitStatusTail(current, session) }
+
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            viewModel.selectTab(session)
+            awaitState { it.selectedTab == session && !it.busy }
+
+            val emulator = viewModel.terminalFor(session)
+                ?: throw AssertionError("no termlib emulator for $session")
+            typeText(emulator, "printf '\\033]7501;working\\007'; echo STATUS_COMMAND_OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState { it.outputText.contains("STATUS_COMMAND_OK") }
+            val status = "$session: working"
+            awaitState { it.statusText == status }
+            assertTrue(
+                composeRule.onAllNodesWithText(status, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isEmpty(),
+            )
+
+            typeText(emulator, "printf '\\033]777;notify;vibe;build finished\\007'; echo NOTIFY_COMMAND_OK")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState { it.outputText.contains("NOTIFY_COMMAND_OK") }
+            val notification = "$session: vibe: build finished"
+            val blocked = "$session: blocked"
+            awaitState { it.notifyText == notification && it.statusText == blocked }
+            assertTrue(
+                composeRule.onAllNodesWithText(notification, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isEmpty(),
+            )
+            assertTrue(
+                composeRule.onAllNodesWithText(blocked, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isEmpty(),
+            )
+            captureScreenshot("shot-status-row.png")
+        } catch (error: Throwable) {
+            captureScreenshot("shot-status-row-failure.png")
+            throw error
+        } finally {
+            cleanupAfterTest(fixture, workspace, tabs)
+        }
+    }
+
+    @Test
     fun themeSelectionChangesColorsAndPersistsAfterActivityReload() {
         val preferences = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences(
             SharedPreferencesThemeStore.PREFERENCES_NAME,
@@ -1303,6 +1362,21 @@ class DenEmulatorAcceptanceTest {
     private suspend fun cleanupWorkspace(transport: FixtureTransport, workspace: String, tabs: List<String>) {
         val names = listOf(workspace) + tabs.map { tab -> "$workspace:$tab" }
         transport.exec(ShellQuote.command(listOf("zmx", "kill") + names + "--force"))
+    }
+
+    private suspend fun awaitStatusTail(transport: FixtureTransport, session: String) {
+        val row = Regex("name=${Regex.escape(session)}\\s+pid=\\d+\\s+clients=(\\d+)")
+        withTimeout(15_000) {
+            while (true) {
+                val listing = transport.exec(ShellQuote.command(listOf("zmx", "list")))
+                    .requireSuccess().stdout
+                val clients = row.find(listing)?.groupValues?.get(1)?.toIntOrNull()
+                if (clients != null && clients >= 1) {
+                    return@withTimeout
+                }
+                delay(100)
+            }
+        }
     }
 
     private suspend fun readWorkspace(

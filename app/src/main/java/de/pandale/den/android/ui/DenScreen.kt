@@ -439,15 +439,11 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                     )
                 }
             }
-            val notice = state.errorText ?: state.notifyText ?: state.statusText
+            val notice = state.errorText
             if (notice != null) {
                 Text(
                     text = notice,
-                    color = if (state.errorText != null) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
