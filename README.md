@@ -4,10 +4,9 @@ Native Android client for den workspaces over LAN. The host keeps ownership
 of den, dend, zmx, PTYs, editors, and desktop windows. Android is a thin SSH and
 terminal client, not a compositor.
 
-Current status: version 0.2.2 keeps the existing-workspace and real-tab scope.
-Current development adds an explicit New workspace action that runs den's remote
-fzf picker and attaches the selected workspace without changing the non-creating
-takeover path.
+Current status: version 0.2.3 keeps the existing-workspace and real-tab scope and
+adds an explicit New workspace action that runs den's remote fzf picker and attaches
+the selected workspace without changing the non-creating takeover path.
 Sensitive SSH fields use native secure input without IME suggestions or personalized
 learning. Material 3 tabs route real keyboard input to the selected termlib emulator,
 including after tab switches and reconnects. The terminal supports full-width
@@ -134,10 +133,10 @@ transport first. Candidate den-c evidence `attach-ready-review4-workspace.log` r
 828 passed, 0 failed, and 3 ignored across 21 suites, followed by a successful build.
 All of this is host-JVM evidence, not Android runtime proof.
 
-## 0.2.2 verification gate
+## 0.2.3 verification gate
 
-The 0.2.2 release gate is 369 hermetic tests, 18 key-based real SSH tests, 3 isolated
-password tests, and the 41 installed-APK checks above. Every gate must pass against
+The 0.2.3 release gate is 390 hermetic tests, 20 key-based real SSH tests, 3 isolated
+password tests, and the 46 installed-APK checks above. Every gate must pass against
 the exact release source before the version is tagged and published.
 
 ## Historical checkpoints
