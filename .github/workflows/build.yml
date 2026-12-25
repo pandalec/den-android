@@ -27,7 +27,7 @@ jobs:
           gradle --init-script ci/maven-central-mirror.init.gradle
           :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
           --stacktrace
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: den-android-debug
           path: |
