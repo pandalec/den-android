@@ -34,6 +34,7 @@ data class DenUiState(
     val theme: DenTheme = DenTheme.SYSTEM,
     val terminalTheme: TerminalTheme = TerminalTheme.DEFAULT,
     val fontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
+    val extraKeys: ExtraKeysConfig = ExtraKeysConfig(),
     val settingsError: String? = null,
     val workspaces: List<WorkspaceRowState> = emptyList(),
     val listError: String? = null,

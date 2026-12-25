@@ -143,6 +143,7 @@ class DenViewModel internal constructor(
                 theme = themeStore.load(),
                 terminalTheme = themeStore.loadTerminalTheme(),
                 fontSizeSp = themeStore.loadFontSizeSp(),
+                extraKeys = themeStore.loadExtraKeys(),
             )
         }
     }
@@ -379,6 +380,33 @@ class DenViewModel internal constructor(
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(settingsError = "Could not save font size: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onExtraKeysEnabledChange(enabled: Boolean) {
+        updateExtraKeys { it.copy(enabled = enabled) }
+    }
+
+    fun onExtraKeyVisibilityChange(key: ExtraKey, shown: Boolean) {
+        updateExtraKeys { it.withVisibility(key, shown) }
+    }
+
+    fun onExtraKeyMove(key: ExtraKey, targetIndex: Int) {
+        updateExtraKeys { it.move(key, targetIndex) }
+    }
+
+    private fun updateExtraKeys(update: (ExtraKeysConfig) -> ExtraKeysConfig) {
+        if (cleared) {
+            return
+        }
+        try {
+            val updated = update(mutableState.value.extraKeys)
+            themeStore.saveExtraKeys(updated)
+            mutableState.update { it.copy(extraKeys = updated, settingsError = null) }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(settingsError = "Could not save extra keys: ${error.describe()}")
             }
         }
     }

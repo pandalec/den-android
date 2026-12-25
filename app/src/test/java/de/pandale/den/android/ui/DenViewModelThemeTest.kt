@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class DenViewModelThemeTest {
@@ -60,6 +61,30 @@ class DenViewModelThemeTest {
             second.onFontSizeChange(DEFAULT_FONT_SIZE_SP)
             assertEquals(TerminalTheme.DEFAULT, second.state.value.terminalTheme)
             assertEquals(DEFAULT_FONT_SIZE_SP, second.state.value.fontSizeSp)
+        } finally {
+            secondStore.clear()
+        }
+    }
+
+    @Test
+    fun extraKeysPersistInFreshViewModel() {
+        val themeStore = InMemoryThemeStore()
+        val firstStore = ViewModelStore()
+        val first = viewModel(firstStore, themeStore)
+        first.onExtraKeysEnabledChange(false)
+        first.onExtraKeyVisibilityChange(ExtraKey.ESC, false)
+        first.onExtraKeyMove(ExtraKey.DEL, 0)
+        val expected = first.state.value.extraKeys
+        firstStore.clear()
+
+        val secondStore = ViewModelStore()
+        val second = viewModel(secondStore, themeStore)
+        try {
+            assertEquals(expected, second.state.value.extraKeys)
+            assertEquals(expected, themeStore.loadExtraKeys())
+            assertFalse(second.state.value.extraKeys.enabled)
+            assertFalse(ExtraKey.ESC in second.state.value.extraKeys.visible)
+            assertEquals(ExtraKey.DEL, second.state.value.extraKeys.order.first())
         } finally {
             secondStore.clear()
         }

@@ -14,10 +14,11 @@ including after tab switches and reconnects. The terminal supports full-width
 scrolling, local scrollback, page gestures, and stays usable above the IME. Stale
 routes reconnect automatically after app switching and lock/unlock. A separate
 Settings page persists Light, Dark, and System app themes, Default and Catppuccin
-terminal themes, and terminal font size. A native tab overview selects tabs, and an
-Android Keystore encrypted record restores the selected workspace and tab after app
-restart. Known hosts, the extra-keys row, workspace refresh, and menu navigation
-remain part of the installed-APK acceptance suite. Physical phone acceptance,
+terminal themes, terminal font size, and extra-keys enabled state, visibility, and
+order. A native tab overview selects tabs, and an Android Keystore encrypted record
+restores the selected workspace and tab after app restart. Known hosts, the
+configurable extra-keys row, workspace refresh, and menu navigation remain part of
+the installed-APK acceptance suite. Physical phone acceptance,
 separate windows, public visibility, and branch protection remain later approvals.
 
 Read [FIRST-RELEASE.md](FIRST-RELEASE.md) first. It is the authoritative scope for the

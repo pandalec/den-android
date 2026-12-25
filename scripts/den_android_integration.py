@@ -30,6 +30,7 @@ SUITES = [
     ("workflow-status-row", f"{WORKFLOW}#terminalStatusMessagesStayOutOfTerminalView", 1),
     ("workflow-terminal-direct", f"{WORKFLOW}#terminalKeysPasteAndResizeReachRemoteShell", 1),
     ("workflow-extra-keys", f"{WORKFLOW}#extraKeysEditRemoteShellInput", 1),
+    ("workflow-extra-keys-layout", f"{WORKFLOW}#extraKeysLayoutPersistsAndControlsTerminalRow", 1),
     ("workflow-keyboard-insets", f"{WORKFLOW}#keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows", 1),
     ("workflow-page-gestures", f"{WORKFLOW}#terminalPageGesturesReachRemoteApplication", 1),
     ("workflow-mouse-wheel", f"{WORKFLOW}#terminalMouseWheelGesturesReachRemoteApplication", 1),

@@ -86,12 +86,15 @@ interface ThemeStore {
     fun saveTerminalTheme(theme: TerminalTheme)
     fun loadFontSizeSp(): Int
     fun saveFontSizeSp(size: Int)
+    fun loadExtraKeys(): ExtraKeysConfig
+    fun saveExtraKeys(config: ExtraKeysConfig)
 }
 
 class InMemoryThemeStore : ThemeStore {
     private var theme = DenTheme.SYSTEM
     private var terminalTheme = TerminalTheme.DEFAULT
     private var fontSizeSp = DEFAULT_FONT_SIZE_SP
+    private var extraKeys = ExtraKeysConfig()
 
     @Synchronized
     override fun load(): DenTheme = theme
@@ -115,6 +118,14 @@ class InMemoryThemeStore : ThemeStore {
     @Synchronized
     override fun saveFontSizeSp(size: Int) {
         fontSizeSp = size
+    }
+
+    @Synchronized
+    override fun loadExtraKeys(): ExtraKeysConfig = extraKeys
+
+    @Synchronized
+    override fun saveExtraKeys(config: ExtraKeysConfig) {
+        extraKeys = config
     }
 }
 
@@ -149,11 +160,28 @@ class SharedPreferencesThemeStore(context: Context) : ThemeStore {
         preferences.edit().putInt(FONT_SIZE_KEY, size).apply()
     }
 
+    override fun loadExtraKeys(): ExtraKeysConfig = ExtraKeysConfig.decode(
+        preferences.getBoolean(EXTRA_KEYS_ENABLED_KEY, true),
+        preferences.getString(EXTRA_KEYS_ORDER_KEY, null),
+        preferences.getString(EXTRA_KEYS_VISIBLE_KEY, null),
+    )
+
+    override fun saveExtraKeys(config: ExtraKeysConfig) {
+        preferences.edit()
+            .putBoolean(EXTRA_KEYS_ENABLED_KEY, config.enabled)
+            .putString(EXTRA_KEYS_ORDER_KEY, ExtraKeysConfig.encodeOrder(config.order))
+            .putString(EXTRA_KEYS_VISIBLE_KEY, ExtraKeysConfig.encodeVisible(config.visible))
+            .apply()
+    }
+
     internal companion object {
         const val PREFERENCES_NAME = "den-theme"
         const val THEME_KEY = "theme"
         const val TERMINAL_THEME_KEY = "terminal-theme"
         const val FONT_SIZE_KEY = "font-size-sp"
+        const val EXTRA_KEYS_ENABLED_KEY = "extra-keys-enabled"
+        const val EXTRA_KEYS_ORDER_KEY = "extra-keys-order"
+        const val EXTRA_KEYS_VISIBLE_KEY = "extra-keys-visible"
     }
 }
 

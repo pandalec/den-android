@@ -20,8 +20,10 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -48,6 +50,9 @@ import de.pandale.den.android.ui.DenTheme
 import de.pandale.den.android.ui.TerminalTheme
 import de.pandale.den.android.ui.DenUiState
 import de.pandale.den.android.ui.DenViewModel
+import de.pandale.den.android.ui.EXTRA_KEYS_ROW_TAG
+import de.pandale.den.android.ui.ExtraKey
+import de.pandale.den.android.ui.ExtraKeysConfig
 import de.pandale.den.android.ui.SharedPreferencesReconnectStore
 import de.pandale.den.android.ui.SharedPreferencesThemeStore
 import de.pandale.den.android.ui.StickyState
@@ -939,6 +944,106 @@ class DenEmulatorAcceptanceTest {
     }
 
     @Test
+    fun extraKeysLayoutPersistsAndControlsTerminalRow() {
+        val workspace = "android-emulator-key-layout-${System.currentTimeMillis()}"
+        var fixture: FixtureTransport? = null
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val themeStore = SharedPreferencesThemeStore(context)
+        try {
+            val current = runBlocking {
+                val created = newFixtureTransport(config)
+                fixture = created
+                createShellWorkspace(created, workspace)
+                created
+            }
+            runBlocking { readWorkspace(current, workspace, 1) }
+            driveConnect(config.hostKey)
+            awaitState { it.page == DenPage.WORKSPACES && !it.busy }
+            clearKeyFormState()
+            viewModel.takeover(workspace)
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            val emulator = viewModel.terminalFor(workspace)
+                ?: throw AssertionError("no termlib emulator for $workspace")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithTag("extra-key-visible-ESC")
+                .performScrollTo()
+                .performClick()
+            awaitState { ExtraKey.ESC !in it.extraKeys.visible }
+            val tab = composeRule.onNodeWithTag("extra-key-drag-TAB").performScrollTo()
+            val escape = composeRule.onNodeWithTag("extra-key-drag-ESC")
+            val tabBounds = tab.getUnclippedBoundsInRoot()
+            val escapeBounds = escape.getUnclippedBoundsInRoot()
+            val density = context.resources.displayMetrics.density
+            composeRule.onRoot().performTouchInput {
+                swipe(
+                    Offset(
+                        (tabBounds.left.value + tabBounds.right.value) * density / 2f,
+                        (tabBounds.top.value + tabBounds.bottom.value) * density / 2f,
+                    ),
+                    Offset(
+                        (escapeBounds.left.value + escapeBounds.right.value) * density / 2f,
+                        (escapeBounds.top.value + escapeBounds.bottom.value) * density / 2f,
+                    ),
+                    400,
+                )
+            }
+            awaitState {
+                it.extraKeys.order.take(2) == listOf(ExtraKey.TAB, ExtraKey.ESC)
+            }
+            captureScreenshot("shot-extra-keys-layout-settings.png")
+
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            focusTerminal()
+            awaitImeVisible()
+            awaitExtraKey("TAB")
+            assertTrue(
+                composeRule.onAllNodesWithText("ESC", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isEmpty(),
+            )
+            typeText(emulator, "printf 'LAYOUT_%s_END\\n' PASSX")
+            clickExtraKey("LEFT")
+            clickExtraKey("DEL")
+            emulator.dispatchKey(0, KEY_ENTER)
+            awaitState(30_000) { it.outputText.contains("LAYOUT_PASS_END") }
+            captureDeviceScreenshot("shot-extra-keys-layout.png")
+
+            composeRule.onNodeWithContentDescription("Workspace actions").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            awaitState { it.page == DenPage.SETTINGS }
+            composeRule.onNodeWithTag("extra-keys-enabled").performScrollTo().performClick()
+            awaitState { !it.extraKeys.enabled }
+            composeRule.onNodeWithText("Back").performClick()
+            awaitState { it.page == DenPage.ATTACHED && !it.busy }
+            composeRule.waitForIdle()
+            assertTrue(
+                composeRule.onAllNodesWithTag(EXTRA_KEYS_ROW_TAG).fetchSemanticsNodes().isEmpty(),
+            )
+
+            viewModel.disconnect()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.activity.intent.removeExtra(DenEmulatorTestActivity.EXTRA_RESTORE_ON_CREATE)
+            composeRule.activity.viewModelStore.clear()
+            composeRule.activityRule.scenario.recreate()
+            awaitState { it.page == DenPage.CONNECT && !it.busy }
+            composeRule.onNodeWithContentDescription("Settings").performClick()
+            val restored = awaitState {
+                it.page == DenPage.SETTINGS && !it.extraKeys.enabled &&
+                    it.extraKeys.order.take(2) == listOf(ExtraKey.TAB, ExtraKey.ESC) &&
+                    ExtraKey.ESC !in it.extraKeys.visible
+            }
+            assertEquals(listOf(ExtraKey.TAB, ExtraKey.ESC), restored.extraKeys.order.take(2))
+            assertEquals(themeStore.loadExtraKeys(), restored.extraKeys)
+        } finally {
+            themeStore.saveExtraKeys(ExtraKeysConfig())
+            cleanupAfterTest(fixture, workspace, emptyList())
+        }
+    }
+
+    @Test
     fun keyboardOpeningKeepsExtraKeysVisibleAndShrinksRemoteRows() {
         val workspace = "android-emulator-insets-${System.currentTimeMillis()}"
         var fixture: FixtureTransport? = null
@@ -960,6 +1065,10 @@ class DenEmulatorAcceptanceTest {
             val emulator = viewModel.terminalFor(workspace)
                 ?: throw AssertionError("no termlib emulator for $workspace")
             hideIme()
+            println(
+                "EXTRA_KEYS_NAVIGATION_BEFORE_IME imeBottom=${currentImeBottom()} " +
+                    "navigationBottom=${currentNavigationBottom()}",
+            )
             val initialSize = awaitRemoteSize(emulator) { rows, _ -> rows > 0 }
             focusTerminal()
             awaitImeVisible()
@@ -1343,6 +1452,11 @@ class DenEmulatorAcceptanceTest {
         return insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
     }
 
+    private fun currentNavigationBottom(): Int {
+        val insets = ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView)
+        return insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+    }
+
     private fun awaitImeVisible() {
         val deadline = System.currentTimeMillis() + 15_000
         while (System.currentTimeMillis() < deadline) {
@@ -1382,32 +1496,42 @@ class DenEmulatorAcceptanceTest {
         awaitImeVisible()
         val deadline = System.currentTimeMillis() + 15_000
         val density = composeRule.activity.resources.displayMetrics.density
-        var stableImeBottom = -1
+        var stableBottomInset = -1
         var stableSamples = 0
         var details = "IME bounds unavailable"
         while (System.currentTimeMillis() < deadline) {
             composeRule.waitForIdle()
             val imeBottom = currentImeBottom()
+            val navigationBottom = currentNavigationBottom()
+            val bottomInset = maxOf(imeBottom, navigationBottom)
             val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
-            val visibleBottom = rootBounds.bottom.value * density - imeBottom
-            val escapeBounds = composeRule.onNodeWithText("ESC", useUnmergedTree = true)
+            val visibleBottom = rootBounds.bottom.value * density - bottomInset
+            val rowBounds = composeRule.onNodeWithTag(EXTRA_KEYS_ROW_TAG).getUnclippedBoundsInRoot()
+            val escapeBounds = composeRule.onNodeWithTag("extra-key-ESC")
                 .getUnclippedBoundsInRoot()
-            val escapeBottom = escapeBounds.bottom.value * density
-            val bottomGap = visibleBottom - escapeBottom
-            details = "ESC bounds=$escapeBounds visibleBottom=$visibleBottom imeBottom=$imeBottom " +
-                "bottomGap=$bottomGap maxGap=${7 * density}"
-            if (imeBottom > 0 && bottomGap >= 0 && bottomGap <= 7 * density) {
-                if (imeBottom == stableImeBottom) {
+            val rowBottom = rowBounds.bottom.value * density
+            val bottomGap = visibleBottom - rowBottom
+            val keyBottomGap = rowBottom - escapeBounds.bottom.value * density
+            val keyTopGap = escapeBounds.top.value * density - rowBounds.top.value * density
+            details = "row=$rowBounds ESC=$escapeBounds visibleBottom=$visibleBottom " +
+                "imeBottom=$imeBottom navigationBottom=$navigationBottom bottomGap=$bottomGap " +
+                "keyBottomGap=$keyBottomGap keyTopGap=$keyTopGap density=$density"
+            val aligned = imeBottom > 0 &&
+                bottomGap >= -density && bottomGap <= 2 * density &&
+                abs(keyBottomGap) <= density && abs(keyTopGap) <= density
+            if (aligned) {
+                if (bottomInset == stableBottomInset) {
                     stableSamples += 1
                 } else {
-                    stableImeBottom = imeBottom
+                    stableBottomInset = bottomInset
                     stableSamples = 1
                 }
                 if (stableSamples >= 3) {
+                    println("EXTRA_KEYS_GEOMETRY $details")
                     return
                 }
             } else {
-                stableImeBottom = imeBottom
+                stableBottomInset = bottomInset
                 stableSamples = 0
             }
             Thread.sleep(100)

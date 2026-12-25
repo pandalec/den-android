@@ -3,6 +3,7 @@ package de.pandale.den.android.ui
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,8 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +55,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,12 +63,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,6 +81,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import de.pandale.den.android.R
 import org.connectbot.terminal.Terminal
 
@@ -76,7 +89,11 @@ import org.connectbot.terminal.Terminal
 fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connect) {
     val state by viewModel.state.collectAsState()
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-        val pageModifier = Modifier.padding(innerPadding)
+        val pageModifier = if (state.page == DenPage.ATTACHED) {
+            Modifier
+        } else {
+            Modifier.padding(innerPadding)
+        }
         when (state.page) {
             DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier, onConnect)
             DenPage.WORKSPACES -> WorkspacesPage(state, viewModel, pageModifier)
@@ -318,12 +335,88 @@ private fun SettingsPage(state: DenUiState, viewModel: DenViewModel, modifier: M
             onSelect = viewModel::onFontSizeChange,
             label = { stringResource(R.string.font_size_value, it) },
         )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.extra_keys_title),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = state.extraKeys.enabled,
+                onCheckedChange = viewModel::onExtraKeysEnabledChange,
+                enabled = !state.busy,
+                modifier = Modifier.testTag("extra-keys-enabled"),
+            )
+        }
+        Text(
+            text = stringResource(R.string.extra_keys_layout_help),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        state.extraKeys.order.forEach { key ->
+            ExtraKeyLayoutRow(
+                key = key,
+                config = state.extraKeys,
+                enabled = !state.busy,
+                viewModel = viewModel,
+            )
+        }
         if (state.settingsError != null) {
             Text(
                 text = stringResource(R.string.attached_error, state.settingsError),
                 color = MaterialTheme.colorScheme.error,
             )
         }
+    }
+}
+
+@Composable
+private fun ExtraKeyLayoutRow(
+    key: ExtraKey,
+    config: ExtraKeysConfig,
+    enabled: Boolean,
+    viewModel: DenViewModel,
+) {
+    val index = config.order.indexOf(key)
+    var dragDistance by remember(key) { mutableFloatStateOf(0f) }
+    var rowHeight by remember(key) { mutableIntStateOf(1) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { rowHeight = it.size.height.coerceAtLeast(1) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.MoreVert,
+            contentDescription = stringResource(R.string.extra_keys_drag, key.label),
+            modifier = Modifier
+                .testTag("extra-key-drag-${key.name}")
+                .pointerInput(key, enabled) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragDistance = 0f },
+                        onVerticalDrag = { change, amount ->
+                            change.consume()
+                            dragDistance += amount
+                        },
+                        onDragEnd = {
+                            val delta = (dragDistance / rowHeight).roundToInt()
+                            val target = (index + delta).coerceIn(config.order.indices)
+                            viewModel.onExtraKeyMove(key, target)
+                            dragDistance = 0f
+                        },
+                        onDragCancel = { dragDistance = 0f },
+                    )
+                },
+        )
+        Checkbox(
+            checked = key in config.visible,
+            onCheckedChange = { viewModel.onExtraKeyVisibilityChange(key, it) },
+            enabled = enabled,
+            modifier = Modifier.testTag("extra-key-visible-${key.name}"),
+        )
+        Text(
+            text = key.label,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -468,7 +561,11 @@ private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier:
 @Composable
 private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
     var imeVisible by remember { mutableStateOf(false) }
-    Column(modifier = modifier.imePadding().fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
+            .fillMaxSize(),
+    ) {
         AttachedTabBar(state, viewModel)
         Box(
             modifier = Modifier
