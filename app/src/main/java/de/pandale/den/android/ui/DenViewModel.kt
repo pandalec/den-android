@@ -12,6 +12,7 @@ import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.DenHostKeyStore
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.InMemoryDenHostKeyStore
+import de.pandale.den.android.ssh.KeyguardAgent
 import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ssh.SshHostKeyUnknownException
 import kotlinx.coroutines.CancellationException
@@ -117,10 +118,11 @@ class DenViewModel internal constructor(
     private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
     private val clipboardPort: ClipboardPort = ClipboardPort.NO_OP,
+    private val keyguardAgent: KeyguardAgent? = null,
     private val terminalEventGate: suspend () -> Unit = {},
     private val attachPublicationGate: suspend () -> Unit = {},
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
-        CbsshWorkspaceTransport.connect(it)
+        CbsshWorkspaceTransport.connect(it, keyguardAgent)
     },
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

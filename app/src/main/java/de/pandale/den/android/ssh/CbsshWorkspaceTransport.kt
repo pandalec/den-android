@@ -56,7 +56,10 @@ class CbsshWorkspaceTransport private constructor(
         private const val STDIN_EXEC_TIMEOUT_MS = 30_000L
         private const val SSH_WRITE_BYTES = 16 * 1024
 
-        suspend fun connect(config: DenSshConfig): CbsshWorkspaceTransport {
+        suspend fun connect(
+            config: DenSshConfig,
+            keyguardAgent: KeyguardAgent? = null,
+        ): CbsshWorkspaceTransport {
             val client = SshClient(
                 SshClientConfig {
                     host = config.host
@@ -81,16 +84,29 @@ class CbsshWorkspaceTransport private constructor(
                     is ConnectResult.ProtocolError ->
                         throw SshTransportException("SSH protocol failed: ${result.message}", result.cause)
                 }
-                val password = config.password
-                val authMethod = if (password == null) "public-key" else "password"
-                val authResult = if (password == null) {
-                    client.authenticatePublicKey(
-                        config.username,
-                        config.privateKeyData,
-                        config.passphrase,
-                    )
-                } else {
-                    client.authenticatePassword(config.username, password)
+                val authMethod: String
+                val authResult = when {
+                    config.keyguardEntry != null -> {
+                        if (keyguardAgent == null) {
+                            throw SshTransportException("Keyguard agent not available")
+                        }
+                        authMethod = "keyguard"
+                        keyguardAgent.bind()
+                        val handler = KeyguardAuthHandler(keyguardAgent, config.keyguardEntry)
+                        client.authenticate(config.username, handler)
+                    }
+                    config.password == null -> {
+                        authMethod = "public-key"
+                        client.authenticatePublicKey(
+                            config.username,
+                            config.privateKeyData,
+                            config.passphrase,
+                        )
+                    }
+                    else -> {
+                        authMethod = "password"
+                        client.authenticatePassword(config.username, config.password)
+                    }
                 }
                 when (authResult) {
                     AuthResult.Success -> Unit
