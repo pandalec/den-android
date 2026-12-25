@@ -1,11 +1,13 @@
 package de.pandale.den.android.ui
 
 import de.pandale.den.android.ssh.DenSshConfig
+import de.pandale.den.android.ssh.KeyguardKeyEntry
 import de.pandale.den.android.ssh.OpenSshPublicKey
 
 enum class ConnectAuthMethod {
     PRIVATE_KEY,
     PASSWORD,
+    KEYGUARD,
 }
 
 enum class ConnectField {
@@ -15,6 +17,7 @@ enum class ConnectField {
     PRIVATE_KEY,
     PASSWORD,
     HOST_KEY,
+    KEYGUARD_KEY,
 }
 
 enum class ConnectFieldError {
@@ -33,6 +36,7 @@ data class ConnectFormInput(
     val passphrase: String,
     val authMethod: ConnectAuthMethod = ConnectAuthMethod.PRIVATE_KEY,
     val password: String = "",
+    val keyguardEntry: KeyguardKeyEntry? = null,
 )
 
 data class ConnectFormState(
@@ -44,6 +48,7 @@ data class ConnectFormState(
     val passphrase: String = "",
     val authMethod: ConnectAuthMethod = ConnectAuthMethod.PRIVATE_KEY,
     val password: String = "",
+    val keyguardEntry: KeyguardKeyEntry? = null,
     val errors: Map<ConnectField, ConnectFieldError> = emptyMap(),
 ) {
     fun toInput(): ConnectFormInput = ConnectFormInput(
@@ -55,6 +60,7 @@ data class ConnectFormState(
         passphrase = passphrase,
         authMethod = authMethod,
         password = password,
+        keyguardEntry = keyguardEntry,
     )
 }
 
@@ -93,11 +99,16 @@ object ConnectFormValidator {
                     errors[ConnectField.PASSWORD] = ConnectFieldError.REQUIRED
                 }
             }
+            ConnectAuthMethod.KEYGUARD -> {
+                if (input.keyguardEntry == null) {
+                    errors[ConnectField.KEYGUARD_KEY] = ConnectFieldError.REQUIRED
+                }
+            }
         }
         val hostKeyText = input.hostKey.trim()
         var parsedHostKey: org.connectbot.sshlib.PublicKey? = null
         if (hostKeyText.isEmpty()) {
-            if (input.authMethod == ConnectAuthMethod.PRIVATE_KEY) {
+            if (input.authMethod != ConnectAuthMethod.PASSWORD) {
                 errors[ConnectField.HOST_KEY] = ConnectFieldError.REQUIRED
             }
         } else {
@@ -110,16 +121,32 @@ object ConnectFormValidator {
         if (errors.isNotEmpty()) {
             return ConnectFormResult.Invalid(errors.toMap())
         }
-        val privateKeyAuth = input.authMethod == ConnectAuthMethod.PRIVATE_KEY
         val config = try {
             DenSshConfig(
                 host = host,
                 username = username,
-                privateKeyData = if (privateKeyAuth) input.privateKey else "",
+                privateKeyData = if (input.authMethod == ConnectAuthMethod.PRIVATE_KEY) {
+                    input.privateKey
+                } else {
+                    ""
+                },
                 hostKey = parsedHostKey,
                 port = checkNotNull(port),
-                passphrase = if (privateKeyAuth) input.passphrase.ifEmpty { null } else null,
-                password = if (privateKeyAuth) null else input.password,
+                passphrase = if (input.authMethod == ConnectAuthMethod.PRIVATE_KEY) {
+                    input.passphrase.ifEmpty { null }
+                } else {
+                    null
+                },
+                password = if (input.authMethod == ConnectAuthMethod.PASSWORD) {
+                    input.password
+                } else {
+                    null
+                },
+                keyguardEntry = if (input.authMethod == ConnectAuthMethod.KEYGUARD) {
+                    input.keyguardEntry
+                } else {
+                    null
+                },
             )
         } catch (error: IllegalArgumentException) {
             return ConnectFormResult.Invalid(

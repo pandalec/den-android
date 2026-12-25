@@ -260,6 +260,50 @@ private fun ConnectPage(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            ConnectAuthMethod.KEYGUARD -> {
+                val entry = state.form.keyguardEntry
+                if (entry != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.description.ifEmpty { entry.keyId },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = entry.publicKeyType,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::clearKeyguardKey,
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.keyguard_change_key))
+                            }
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = viewModel::selectKeyguardKey,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.keyguard_select_key))
+                    }
+                }
+                if (state.form.errors.containsKey(ConnectField.KEYGUARD_KEY)) {
+                    FieldErrorText(state.form.errors, ConnectField.KEYGUARD_KEY)
+                }
+            }
         }
         OutlinedTextField(
             value = state.form.hostKey,
@@ -976,6 +1020,7 @@ private fun AttachedMenu(state: DenUiState, viewModel: DenViewModel) {
 private fun ConnectAuthMethod.labelRes(): Int = when (this) {
     ConnectAuthMethod.PRIVATE_KEY -> R.string.connect_auth_private_key
     ConnectAuthMethod.PASSWORD -> R.string.connect_auth_password
+    ConnectAuthMethod.KEYGUARD -> R.string.connect_auth_keyguard
 }
 
 @Composable
