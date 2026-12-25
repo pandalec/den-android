@@ -12,6 +12,10 @@ import de.pandale.den.android.ssh.CbsshWorkspaceTransport
 import de.pandale.den.android.ssh.DenHostKeyStore
 import de.pandale.den.android.ssh.DenSshConfig
 import de.pandale.den.android.ssh.InMemoryDenHostKeyStore
+import de.pandale.den.android.ssh.KeyguardAgent
+import de.pandale.den.android.ssh.KeyguardKeyEntry
+import de.pandale.den.android.ssh.KeyguardKeyStore
+import de.pandale.den.android.ssh.KeyguardUserInteractionRequired
 import de.pandale.den.android.ssh.OpenSshPublicKey
 import de.pandale.den.android.ssh.SshHostKeyUnknownException
 import kotlinx.coroutines.CancellationException
@@ -117,10 +121,12 @@ class DenViewModel internal constructor(
     private val themeStore: ThemeStore = InMemoryThemeStore(),
     private val reconnectStore: ReconnectStore = InMemoryReconnectStore(),
     private val clipboardPort: ClipboardPort = ClipboardPort.NO_OP,
+    private val keyguardAgent: KeyguardAgent? = null,
+    private val keyguardKeyStore: KeyguardKeyStore? = null,
     private val terminalEventGate: suspend () -> Unit = {},
     private val attachPublicationGate: suspend () -> Unit = {},
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
-        CbsshWorkspaceTransport.connect(it)
+        CbsshWorkspaceTransport.connect(it, keyguardAgent)
     },
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -317,7 +323,7 @@ class DenViewModel internal constructor(
                 }
             }
 
-            override fun onLegClosed(session: String, error: Throwable) {
+            override fun onLegClosed(session: String, error: Throwable?) {
                 if (isStale()) {
                     return
                 }
@@ -328,10 +334,41 @@ class DenViewModel internal constructor(
                     WorkspacePicker.isPicker(session)
                 ) {
                     backToWorkspaces()
-                } else {
-                    mutableState.update {
-                        it.copy(errorText = "Leg $session closed: ${error.describe()}")
+                    return
+                }
+                if (!attachedOrOverview) {
+                    if (error != null) {
+                        mutableState.update {
+                            it.copy(errorText = "Leg $session closed: ${error.describe()}")
+                        }
                     }
+                    return
+                }
+                val remainingTabs = current.tabs.filter { it.session != session }
+                val newSelected = if (current.selectedTab == session) {
+                    remainingTabs.firstOrNull()?.session
+                } else {
+                    current.selectedTab
+                }
+                terminals.remove(session)
+                mouseModes.retain(remainingTabs.map { it.session }.toSet())
+                mutableState.update {
+                    it.copy(
+                        tabs = remainingTabs,
+                        selectedTab = newSelected,
+                        outputText = newSelected?.let { sel ->
+                            buffers.snapshotText(sel, PREVIEW_BYTES)
+                        }.orEmpty(),
+                        mouseWheel = newSelected?.let { sel ->
+                            mouseModes.enabled(sel)
+                        } ?: false,
+                        errorText = error?.let { e ->
+                            "Leg $session closed: ${e.describe()}"
+                        },
+                    )
+                }
+                if (remainingTabs.isEmpty()) {
+                    backToWorkspaces()
                 }
             }
 
@@ -564,13 +601,72 @@ class DenViewModel internal constructor(
     fun onAuthMethodChange(value: ConnectAuthMethod) = updateForm(null) {
         it.copy(
             authMethod = value,
-            errors = it.errors - ConnectField.PRIVATE_KEY - ConnectField.PASSWORD,
+            errors = it.errors - ConnectField.PRIVATE_KEY - ConnectField.PASSWORD -
+                ConnectField.KEYGUARD_KEY,
         )
     }
 
     fun onPrivateKeyChange(value: String) = updateForm(ConnectField.PRIVATE_KEY) { it.copy(privateKey = value) }
 
     fun onPasswordChange(value: String) = updateForm(ConnectField.PASSWORD) { it.copy(password = value) }
+
+    fun selectKeyguardKey() {
+        val agent = keyguardAgent ?: run {
+            mutableState.update {
+                it.copy(connectError = "Keyguard is not available on this device")
+            }
+            return
+        }
+        val store = keyguardKeyStore ?: run {
+            mutableState.update {
+                it.copy(connectError = "Keyguard key store is not available")
+            }
+            return
+        }
+        if (cleared || session != null || mutableState.value.busy) {
+            return
+        }
+        launchOperation {
+            try {
+                agent.bind()
+                val (keyId, description) = agent.selectKey()
+                val sshPublicKey = agent.getSshPublicKey(keyId)
+                val parsed = OpenSshPublicKey.parse(sshPublicKey)
+                val entry = KeyguardKeyEntry(
+                    keyId = keyId,
+                    description = description,
+                    publicKeyType = parsed.type,
+                    publicKeyBlob = parsed.encoded,
+                )
+                val host = mutableState.value.form.host.trim()
+                val port = mutableState.value.form.port.trim().toIntOrNull() ?: 22
+                store.save(host, port, entry)
+                mutableState.update { current ->
+                    current.copy(
+                        form = current.form.copy(
+                            keyguardEntry = entry,
+                            errors = current.form.errors - ConnectField.KEYGUARD_KEY,
+                        ),
+                        connectError = null,
+                    )
+                }
+            } catch (error: KeyguardUserInteractionRequired) {
+                mutableState.update {
+                    it.copy(connectError = "Please confirm the key selection in Keyguard")
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(connectError = "Keyguard key selection failed: ${error.message}")
+                }
+            }
+        }
+    }
+
+    fun clearKeyguardKey() = updateForm(ConnectField.KEYGUARD_KEY) {
+        it.copy(keyguardEntry = null)
+    }
 
     fun onHostKeyChange(value: String) = updateForm(ConnectField.HOST_KEY) { it.copy(hostKey = value) }
 
@@ -610,17 +706,23 @@ class DenViewModel internal constructor(
             return
         }
         pendingHostKey = null
+        val keyguardEntry = keyguardKeyStore?.load(entry.host, entry.port)
         mutableState.update { current ->
             current.copy(
                 form = current.form.copy(
                     host = entry.host,
                     port = entry.port.toString(),
                     username = entry.username,
-                    authMethod = entry.authMethod,
+                    authMethod = if (keyguardEntry != null) {
+                        ConnectAuthMethod.KEYGUARD
+                    } else {
+                        entry.authMethod
+                    },
                     hostKey = entry.hostKey,
                     privateKey = "",
                     passphrase = "",
                     password = "",
+                    keyguardEntry = keyguardEntry,
                     errors = emptyMap(),
                 ),
                 connectError = null,
@@ -1556,10 +1658,10 @@ class DenViewModel internal constructor(
                     host = config.host,
                     port = config.port,
                     username = config.username,
-                    authMethod = if (config.password != null) {
-                        ConnectAuthMethod.PASSWORD
-                    } else {
-                        ConnectAuthMethod.PRIVATE_KEY
+                    authMethod = when {
+                        config.keyguardEntry != null -> ConnectAuthMethod.KEYGUARD
+                        config.password != null -> ConnectAuthMethod.PASSWORD
+                        else -> ConnectAuthMethod.PRIVATE_KEY
                     },
                     hostKey = OpenSshPublicKey.format(hostKey),
                 ),

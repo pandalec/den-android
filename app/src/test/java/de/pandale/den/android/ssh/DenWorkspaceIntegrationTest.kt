@@ -690,7 +690,7 @@ private class WorkspaceSessionListener(
 ) : DenClientSessionListener {
     val closeRequests = CopyOnWriteArrayList<String>()
     val closeSnapshots = CopyOnWriteArrayList<ByteArray>()
-    val legClosed = CopyOnWriteArrayList<Pair<String, Throwable>>()
+    val legClosed = CopyOnWriteArrayList<Pair<String, Throwable?>>()
     val routeClosed = CopyOnWriteArrayList<Pair<ViewerRoute, Throwable?>>()
     val outputs = CopyOnWriteArrayList<Pair<String, ByteArray>>()
 
@@ -706,7 +706,7 @@ private class WorkspaceSessionListener(
         }
     }
 
-    override fun onLegClosed(session: String, error: Throwable) {
+    override fun onLegClosed(session: String, error: Throwable?) {
         legClosed += session to error
     }
 

@@ -10,20 +10,27 @@ class DenSshConfig(
     val port: Int = 22,
     val passphrase: String? = null,
     val password: String? = null,
+    val keyguardEntry: KeyguardKeyEntry? = null,
 ) {
     init {
         require(host.isNotBlank()) { "SSH host is blank" }
         require(isPrivateLanIpv4(host)) { "SSH host must be a private IPv4 LAN address" }
         require(username.isNotBlank()) { "SSH username is blank" }
         require(password == null || password.isNotEmpty()) { "SSH password is empty" }
-        require(privateKeyData.isNotBlank() != (password != null)) {
-            "SSH requires exactly one authentication method"
-        }
+        val authCount = listOf(
+            privateKeyData.isNotBlank(),
+            password != null,
+            keyguardEntry != null,
+        ).count { it }
+        require(authCount == 1) { "SSH requires exactly one authentication method" }
         require(password == null || passphrase == null) {
             "SSH passphrase requires private-key authentication"
         }
+        require(password == null || keyguardEntry == null) {
+            "SSH password and Keyguard are mutually exclusive"
+        }
         require(hostKey != null || password != null) {
-            "SSH host key is required for private-key authentication"
+            "SSH host key is required for key-based authentication"
         }
         require(port in 1..65535) { "SSH port is invalid" }
         if (hostKey != null) {
@@ -40,6 +47,7 @@ class DenSshConfig(
         port = port,
         passphrase = passphrase,
         password = password,
+        keyguardEntry = keyguardEntry,
     )
 }
 

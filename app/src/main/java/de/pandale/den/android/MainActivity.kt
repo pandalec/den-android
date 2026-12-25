@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
+import de.pandale.den.android.ssh.KeyguardAgent
+import de.pandale.den.android.ssh.KeyguardKeyStore
 import de.pandale.den.android.ssh.SharedPreferencesDenHostKeyStore
 import de.pandale.den.android.ui.AndroidClipboardPort
 import de.pandale.den.android.ui.ConnectFormResult
@@ -26,6 +28,8 @@ class MainActivity : ComponentActivity() {
             themeStore = SharedPreferencesThemeStore(applicationContext),
             reconnectStore = reconnectStore,
             clipboardPort = AndroidClipboardPort(applicationContext),
+            keyguardAgent = KeyguardAgent(applicationContext),
+            keyguardKeyStore = KeyguardKeyStore(applicationContext),
         )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }
