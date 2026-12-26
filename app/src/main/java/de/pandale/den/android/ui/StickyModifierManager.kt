@@ -8,7 +8,7 @@ import org.connectbot.terminal.ModifierManager
 // Bit values mirror libvterm vterm_modifier; wrong bits dispatch the wrong modifier.
 private const val MOD_SHIFT = 1
 private const val MOD_ALT = 2
-private const val MOD_CTRL = 4
+internal const val MOD_CTRL = 4
 
 enum class StickyState {
     OFF,

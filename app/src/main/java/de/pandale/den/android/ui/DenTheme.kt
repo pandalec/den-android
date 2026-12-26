@@ -41,6 +41,15 @@ enum class TerminalThemeMode {
 internal const val DEFAULT_FONT_SIZE_SP = 11
 internal val TERMINAL_FONT_SIZE_CHOICES = listOf(9, 11, 14, 18)
 
+private val ErrorLight = Color(0xFFB3261E)
+private val OnErrorLight = Color(0xFFFFFFFF)
+private val ErrorContainerLight = Color(0xFFF9DEDC)
+private val OnErrorContainerLight = Color(0xFF410E0B)
+private val ErrorDark = Color(0xFFF2B8B5)
+private val OnErrorDark = Color(0xFF601410)
+private val ErrorContainerDark = Color(0xFF93000A)
+private val OnErrorContainerDark = Color(0xFFFFDAD6)
+
 internal data class TerminalColorScheme(
     val ansiColors: IntArray,
     val foreground: Int,
@@ -287,12 +296,18 @@ fun DenAppTheme(viewModel: DenViewModel, content: @Composable () -> Unit) {
             navigationBarStyle = style,
         )
     }
-    val colors = when {
+    val base = when {
         Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)
         Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(context)
         dark -> darkColorScheme()
         else -> lightColorScheme()
     }
+    val colors = base.copy(
+        error = if (dark) ErrorDark else ErrorLight,
+        onError = if (dark) OnErrorDark else OnErrorLight,
+        errorContainer = if (dark) ErrorContainerDark else ErrorContainerLight,
+        onErrorContainer = if (dark) OnErrorContainerDark else OnErrorContainerLight,
+    )
     MaterialTheme(colorScheme = colors) {
         Surface(
             modifier = Modifier.fillMaxSize(),

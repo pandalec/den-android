@@ -95,4 +95,7 @@
     <string name="tools_close">Close</string>
     <string name="busy">Working...</string>
     <string name="error_dismiss">Dismiss</string>
+    <string name="reloading_notice">Reconnecting...</string>
+    <string name="tab_overview_workspaces">Workspaces</string>
+    <string name="tab_overview_switch_workspace">Switch to workspace %1$s</string>
 </resources>

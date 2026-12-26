@@ -49,6 +49,8 @@ import org.connectbot.terminal.VTermKey
 
 private const val LEG_BUFFER_BYTES = 256 * 1024
 private const val PREVIEW_BYTES = 16 * 1024
+private const val PREVIEW_CHARS = 2_000
+private const val PREVIEW_LINES = 8
 
 private data class PendingHostKey(
     val config: DenSshConfig,
@@ -437,7 +439,101 @@ class DenViewModel internal constructor(
         if (cleared || mutableState.value.busy || mutableState.value.page != DenPage.ATTACHED) {
             return
         }
-        mutableState.update { it.copy(page = DenPage.TAB_OVERVIEW) }
+        val previews = mutableState.value.tabs.associate { tab ->
+            tab.session to previewText(tab.session)
+        }
+        mutableState.update {
+            it.copy(page = DenPage.TAB_OVERVIEW, tabPreviews = previews)
+        }
+        refreshOverviewWorkspaces()
+    }
+
+    private fun previewText(session: String): String {
+        val stripped = AnsiText.strip(buffers.snapshotText(session, PREVIEW_BYTES))
+        return stripped.takeLast(PREVIEW_CHARS).lines().takeLast(PREVIEW_LINES).joinToString("\n")
+    }
+
+    private fun refreshOverviewWorkspaces() {
+        val current = session ?: return
+        scope.launch {
+            val workspaces = try {
+                current.listWorkspaces()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return@launch
+            }
+            mutableState.update { state ->
+                if (state.page == DenPage.TAB_OVERVIEW && session === current) {
+                    state.copy(workspaces = workspaces.toRows())
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun switchWorkspace(workspace: String) {
+        val current = session ?: return
+        if (cleared || mutableState.value.busy || workspace == mutableState.value.workspace) {
+            return
+        }
+        launchOperation {
+            val page = mutableState.value.page
+            if (cleared || session !== current ||
+                (page != DenPage.ATTACHED && page != DenPage.TAB_OVERVIEW)
+            ) {
+                return@launchOperation
+            }
+            mutableState.update { it.copy(reloading = true) }
+            var released = false
+            try {
+                currentRoutePath = null
+                try {
+                    current.releaseWorkspace()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                }
+                released = true
+                buffers.clear()
+                clearTerminals()
+                val route = current.createRoute()
+                val attached = current.takeover(workspace, route)
+                attachPublicationGate()
+                mutableState.update { state ->
+                    state.withAttached(attached).copy(
+                        tabPreviews = emptyMap(),
+                        errorText = null,
+                        closeRequestedWorkspace = null,
+                    )
+                }
+                val saveFailure = saveReconnectStore(
+                    attached.plan.workspace,
+                    attached.selected.identity.name,
+                )
+                if (saveFailure != null) {
+                    mutableState.update {
+                        it.copy(errorText = "Could not save auto reconnect: $saveFailure")
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (released) {
+                    performDetach(null, clearReconnect = false)
+                    mutableState.update {
+                        it.copy(connectError = "Workspace switch failed: ${error.describe()}")
+                    }
+                } else {
+                    mutableState.update {
+                        it.copy(errorText = "Workspace switch failed: ${error.describe()}")
+                    }
+                }
+            } finally {
+                mutableState.update { it.copy(reloading = false) }
+            }
+        }
     }
 
     fun closeTabOverview() {
@@ -1001,31 +1097,86 @@ class DenViewModel internal constructor(
                     if (current == null) {
                         mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
                     } else {
-                        try {
-                            val path = current.pasteImageFile(content.mime, content.data)
-                            pasteTerminalInput(sessionName, "@$path ")
-                            try {
-                                current.putClipboard(content.mime, content.data)
-                            } catch (_: Exception) {
-                                // Host clipboard is best effort; the file path already works everywhere.
-                            }
-                            mutableState.update {
-                                it.copy(
-                                    errorText = "Image saved on the host: $path - press Enter to attach it.",
-                                )
-                            }
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            mutableState.update {
-                                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
-                            }
-                        }
+                        pasteImageFileToTerminal(sessionName, current, content)
                     }
                 }
                 null -> Unit
             }
         }
+    }
+
+    private suspend fun pasteImageFileToTerminal(
+        sessionName: String,
+        current: DenClientSession,
+        content: ClipboardContent.Image,
+    ) {
+        try {
+            val path = current.pasteImageFile(content.mime, content.data)
+            pasteTerminalInput(sessionName, "@$path ")
+            try {
+                current.putClipboard(content.mime, content.data)
+            } catch (_: Exception) {
+                // Host clipboard is best effort; the file path already works everywhere.
+            }
+            mutableState.update {
+                it.copy(
+                    errorText = "Image saved on the host: $path - press Enter to attach it.",
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onInterceptCtrlV(sessionName: String?, keyDown: Boolean): Boolean {
+        if (sessionName == null || !clipboardPort.hasImage()) {
+            return false
+        }
+        if (keyDown) {
+            launchOperation { pasteImageOnCtrlV(sessionName) }
+        }
+        return true
+    }
+
+    private suspend fun pasteImageOnCtrlV(sessionName: String) {
+        if (cleared || mutableState.value.page != DenPage.ATTACHED ||
+            mutableState.value.selectedTab != sessionName
+        ) {
+            return
+        }
+        val content = try {
+            clipboardPort.read()
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
+            }
+            return
+        }
+        if (content !is ClipboardContent.Image) {
+            forwardCtrlV(sessionName)
+            return
+        }
+        val current = session
+        if (current == null) {
+            mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
+            return
+        }
+        try {
+            current.putClipboard(content.mime, content.data)
+            forwardCtrlV(sessionName)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            pasteImageFileToTerminal(sessionName, current, content)
+        }
+    }
+
+    private fun forwardCtrlV(sessionName: String) {
+        terminals.dispatchCharacter(sessionName, MOD_CTRL, 'v'.code)
     }
 
     fun connect() {
@@ -1064,26 +1215,36 @@ class DenViewModel internal constructor(
             return
         }
         launchOperation {
+            mutableState.update { it.copy(reloading = true) }
+            try {
+                val failure = setReconnectRestoreOnLaunch(false)
+                if (failure != null) {
+                    mutableState.update {
+                        it.copy(connectError = "Could not update auto reconnect: $failure")
+                    }
+                    return@launchOperation
+                }
+                performConnect(request.config, restore = request)
+            } finally {
+                mutableState.update { it.copy(reloading = false) }
+            }
+        }
+    }
+
+    private suspend fun restoreReconnectLoaded(request: ReconnectRequest) {
+        mutableState.update { it.copy(reloading = true) }
+        try {
             val failure = setReconnectRestoreOnLaunch(false)
             if (failure != null) {
                 mutableState.update {
                     it.copy(connectError = "Could not update auto reconnect: $failure")
                 }
-                return@launchOperation
+                return
             }
             performConnect(request.config, restore = request)
+        } finally {
+            mutableState.update { it.copy(reloading = false) }
         }
-    }
-
-    private suspend fun restoreReconnectLoaded(request: ReconnectRequest) {
-        val failure = setReconnectRestoreOnLaunch(false)
-        if (failure != null) {
-            mutableState.update {
-                it.copy(connectError = "Could not update auto reconnect: $failure")
-            }
-            return
-        }
-        performConnect(request.config, restore = request)
     }
 
     fun onReconnectLoadFailure() {
@@ -1519,23 +1680,28 @@ class DenViewModel internal constructor(
         if (retainedConfig == null) {
             return null
         }
+        mutableState.update { it.copy(reloading = true) }
         return launchOperation {
-            if (!isResumeTicketCurrent(ticket, current, routePath) ||
-                mutableState.value.page != DenPage.ATTACHED
-            ) {
-                return@launchOperation
+            try {
+                if (!isResumeTicketCurrent(ticket, current, routePath) ||
+                    mutableState.value.page != DenPage.ATTACHED
+                ) {
+                    return@launchOperation
+                }
+                val active = try {
+                    current.isRouteActive(routePath)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    false
+                }
+                if (active || !isResumeTicketCurrent(ticket, current, routePath)) {
+                    return@launchOperation
+                }
+                reconnectCurrent(current)
+            } finally {
+                mutableState.update { it.copy(reloading = false) }
             }
-            val active = try {
-                current.isRouteActive(routePath)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                false
-            }
-            if (active || !isResumeTicketCurrent(ticket, current, routePath)) {
-                return@launchOperation
-            }
-            reconnectCurrent(current)
         }
     }
 
@@ -1557,6 +1723,7 @@ class DenViewModel internal constructor(
 
     private suspend fun reconnectCurrent(current: DenClientSession) {
         val config = retainedConfig ?: return
+        mutableState.update { it.copy(reloading = true) }
         var freshTransport: RouteBridgeTransport? = null
         var handedOff = false
         try {
@@ -1616,6 +1783,7 @@ class DenViewModel internal constructor(
                 }
             }
         } finally {
+            mutableState.update { it.copy(reloading = false) }
             val unhanded = freshTransport
             if (unhanded != null && !handedOff) {
                 withContext(NonCancellable) {
@@ -1901,7 +2069,10 @@ class DenViewModel internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            if (session === current && currentRoutePath == event.routePath) {
+            val attachState = error is IllegalArgumentException || error is IllegalStateException
+            if (session === current && currentRoutePath == event.routePath &&
+                !mutableState.value.reloading && !attachState
+            ) {
                 mutableState.update {
                     it.copy(
                         errorText = "Terminal $operation failed for ${event.sessionName}: ${error.describe()}",

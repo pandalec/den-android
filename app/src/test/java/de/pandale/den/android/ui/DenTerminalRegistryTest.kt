@@ -36,6 +36,7 @@ private class FakeTerminal : DenTerminal {
     override val emulator: TerminalEmulator? = null
     val inputs = mutableListOf<ByteArray>()
     val pastes = mutableListOf<String>()
+    val characterDispatches = mutableListOf<Pair<Int, Int>>()
     var closeCount = 0
         private set
 
@@ -45,6 +46,10 @@ private class FakeTerminal : DenTerminal {
 
     override fun pasteText(text: String) {
         pastes += text
+    }
+
+    override fun dispatchCharacter(modifierMask: Int, codePoint: Int) {
+        characterDispatches += modifierMask to codePoint
     }
 
     override fun close() {
