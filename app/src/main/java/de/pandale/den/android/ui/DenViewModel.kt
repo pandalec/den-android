@@ -339,6 +339,11 @@ class DenViewModel internal constructor(
                 if (isStale() || route.path != currentRoutePath) {
                     return
                 }
+                // Closures while backgrounded or mid-reload are expected; the reconnect
+                // on resume re-establishes the route and reports failures itself.
+                if (!hostResumed || mutableState.value.reloading) {
+                    return
+                }
                 val detail = error?.message ?: error?.javaClass?.simpleName ?: "no detail"
                 val routeFailure = "Route ${route.path} closed: $detail"
                 mutableState.update { current ->
@@ -545,6 +550,10 @@ class DenViewModel internal constructor(
 
     fun dismissError() {
         mutableState.update { it.copy(errorText = null) }
+    }
+
+    fun dismissConnectError() {
+        mutableState.update { it.copy(connectError = null) }
     }
 
     fun onThemeChange(theme: DenTheme) {

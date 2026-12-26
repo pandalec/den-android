@@ -1465,7 +1465,7 @@ class DenViewModelNavigationTest {
     }
 
     @Test
-    fun backgroundedRouteCloseShowsErrorAndResumeReconnects() = runBlocking {
+    fun backgroundedRouteCloseStaysSilentAndResumeReconnects() = runBlocking {
         val created = Collections.synchronizedList(mutableListOf<NavTransport>())
         val viewModelStore = ViewModelStore()
         val target = viewModel(
@@ -1480,7 +1480,8 @@ class DenViewModelNavigationTest {
 
             target.onHostPause()
             first.bridges.single().finish()
-            awaitUntil(target) { it.errorText?.startsWith("Route ") == true }
+            delay(500)
+            assertNull(target.state.value.errorText)
             assertEquals(DenPage.ATTACHED, target.state.value.page)
 
             target.onHostResume()
@@ -1490,6 +1491,7 @@ class DenViewModelNavigationTest {
             }
             assertEquals(WORKSPACE, state.workspace)
             assertEquals(WORKSPACE, state.selectedTab)
+            assertNull(state.errorText)
             assertEquals(2, created.size)
         } finally {
             viewModelStore.clear()
