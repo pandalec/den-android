@@ -1129,6 +1129,39 @@ class DenViewModelNavigationTest {
     }
 
     @Test
+    fun pasteExtraKeyDeliversClipboardImageToHost() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = NavClipboard(
+            content = ClipboardContent.Image("image/png", "aGVsbG8="),
+        )
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            requireNotNull(target.state.value.selectedTab)
+
+            target.onExtraKeyPress(ExtraKey.PASTE)
+
+            awaitUntil(target) {
+                it.errorText?.startsWith("Image saved on the host:") == true
+            }
+            val paste = terminalFactory.pastes.single()
+            assertTrue(paste.second.startsWith("@/tmp/den-paste-"))
+            val path = paste.second.removePrefix("@").trim()
+            assertEquals(DenCommand.pasteImageFile(path), transport.stdinCommands.first())
+            assertTrue(transport.stdinPayloads.first().contentEquals("hello".encodeToByteArray()))
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
     fun workspaceCloseFromInsideReturnsToOverview() = runBlocking {
         val created = mutableListOf<NavTransport>()
         val viewModelStore = ViewModelStore()

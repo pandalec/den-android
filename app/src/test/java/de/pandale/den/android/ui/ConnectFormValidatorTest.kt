@@ -161,10 +161,31 @@ class ConnectFormValidatorTest {
     }
 
     @Test
-    fun blankHostKeyIsRequired() {
-        val errors = errorsOf(ConnectFormValidator.validate(validInput(hostKey = "")))
+    fun blankHostKeyIsAllowedForTrustOnFirstUse() {
+        val config = configOf(ConnectFormValidator.validate(validInput(hostKey = "")))
 
-        assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.HOST_KEY])
+        assertNull(config.hostKey)
+    }
+
+    @Test
+    fun keyguardAuthWithoutHostKeyIsValid() {
+        val entry = de.pandale.den.android.ssh.KeyguardKeyEntry(
+            keyId = "key-1",
+            description = "okc key",
+            publicKeyType = "ssh-ed25519",
+            publicKeyBlob = byteArrayOf(1, 2, 3),
+        )
+        val input = validInput(
+            privateKey = "",
+            hostKey = "",
+            authMethod = ConnectAuthMethod.KEYGUARD,
+        ).copy(keyguardEntry = entry)
+
+        val config = configOf(ConnectFormValidator.validate(input))
+
+        assertEquals(entry, config.keyguardEntry)
+        assertNull(config.hostKey)
+        assertNull(config.password)
     }
 
     @Test
@@ -182,12 +203,11 @@ class ConnectFormValidatorTest {
             ),
         )
 
-        assertEquals(5, errors.size)
+        assertEquals(4, errors.size)
         assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.HOST])
         assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.PORT])
         assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.USERNAME])
         assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.PRIVATE_KEY])
-        assertEquals(ConnectFieldError.REQUIRED, errors[ConnectField.HOST_KEY])
     }
 
     @Test

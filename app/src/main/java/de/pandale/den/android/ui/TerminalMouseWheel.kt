@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -37,16 +36,60 @@ internal class WheelStepAccumulator(rowHeight: Float) {
     }
 }
 
+internal sealed interface WheelDecision {
+    data object Track : WheelDecision
+    data object Bail : WheelDecision
+    data class StartWheel(val panY: Float) : WheelDecision
+    data object WheelDelta : WheelDecision
+}
+
+internal class WheelGestureGate(private val touchSlopSquared: Float) {
+    private var panX = 0f
+    private var panY = 0f
+    var dragging = false
+        private set
+
+    fun onDown() {
+        panX = 0f
+        panY = 0f
+        dragging = false
+    }
+
+    fun onMove(dx: Float, dy: Float, selectionActive: Boolean): WheelDecision {
+        if (selectionActive) {
+            return WheelDecision.Bail
+        }
+        if (dragging) {
+            return WheelDecision.WheelDelta
+        }
+        panX += dx
+        panY += dy
+        if (panX * panX + panY * panY <= touchSlopSquared) {
+            return WheelDecision.Track
+        }
+        if (abs(panY) <= abs(panX)) {
+            return WheelDecision.Bail
+        }
+        dragging = true
+        return WheelDecision.StartWheel(panY)
+    }
+
+    fun onUp(selectionActive: Boolean, clickAvailable: Boolean): Boolean =
+        !selectionActive && !dragging && clickAvailable
+}
+
 @Composable
 internal fun Modifier.terminalMouseWheel(
     terminal: TerminalEmulator,
     enabled: Boolean,
     onWheel: (column: Int, row: Int, up: Boolean) -> Unit,
     onClick: ((column: Int, row: Int) -> Unit)? = null,
+    selectionActive: () -> Boolean = { false },
 ): Modifier {
     if (!enabled) return this
     val currentOnWheel by rememberUpdatedState(onWheel)
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentSelectionActive by rememberUpdatedState(selectionActive)
     val viewConfiguration = LocalViewConfiguration.current
     return pointerInput(terminal, enabled) {
         val touchSlopSquared = viewConfiguration.touchSlop * viewConfiguration.touchSlop
@@ -56,8 +99,8 @@ internal fun Modifier.terminalMouseWheel(
                 pass = PointerEventPass.Initial,
             )
             val pointerId = down.id
-            var pan = Offset.Zero
-            var dragging = false
+            val gate = WheelGestureGate(touchSlopSquared)
+            gate.onDown()
             var column = 1
             var row = 1
             var accumulator: WheelStepAccumulator? = null
@@ -89,32 +132,27 @@ internal fun Modifier.terminalMouseWheel(
                 }
                 val change = event.changes.firstOrNull { it.id == pointerId }
                     ?: return@awaitEachGesture
+                if (event.changes.any { it.id == pointerId && !it.pressed }) {
+                    if (gate.onUp(currentSelectionActive(), currentOnClick != null && cellValid)) {
+                        currentOnClick?.invoke(column, row)
+                        event.changes.forEach { it.consume() }
+                    }
+                    break
+                }
                 val delta = change.positionChange()
-                if (!dragging) {
-                    pan += delta
-                    if (pan.getDistanceSquared() > touchSlopSquared) {
-                        if (abs(pan.y) <= abs(pan.x)) {
-                            return@awaitEachGesture
-                        }
+                when (val decision = gate.onMove(delta.x, delta.y, currentSelectionActive())) {
+                    WheelDecision.Bail -> return@awaitEachGesture
+                    WheelDecision.Track -> Unit
+                    is WheelDecision.StartWheel -> {
                         if (!cellValid) {
                             return@awaitEachGesture
                         }
                         accumulator = WheelStepAccumulator(size.height.toFloat() / dimensions.rows)
-                        dragging = true
-                        emit(accumulator.advance(pan.y))
+                        emit(accumulator.advance(decision.panY))
+                        event.changes.forEach { it.consume() }
                     }
-                } else {
-                    emit(accumulator!!.advance(delta.y))
-                }
-                if (dragging) {
-                    event.changes.forEach { it.consume() }
-                }
-                if (!dragging && cellValid && pan.getDistanceSquared() <= touchSlopSquared &&
-                    event.changes.any { it.id == pointerId && !it.pressed }
-                ) {
-                    val click = currentOnClick
-                    if (click != null) {
-                        click(column, row)
+                    WheelDecision.WheelDelta -> {
+                        emit(accumulator!!.advance(delta.y))
                         event.changes.forEach { it.consume() }
                     }
                 }

@@ -107,11 +107,7 @@ object ConnectFormValidator {
         }
         val hostKeyText = input.hostKey.trim()
         var parsedHostKey: org.connectbot.sshlib.PublicKey? = null
-        if (hostKeyText.isEmpty()) {
-            if (input.authMethod != ConnectAuthMethod.PASSWORD) {
-                errors[ConnectField.HOST_KEY] = ConnectFieldError.REQUIRED
-            }
-        } else {
+        if (hostKeyText.isNotEmpty()) {
             try {
                 parsedHostKey = OpenSshPublicKey.parse(hostKeyText)
             } catch (error: IllegalArgumentException) {

@@ -41,8 +41,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.connectbot.sshlib.KeyFingerprint
 import org.connectbot.sshlib.PublicKey
+import org.connectbot.terminal.SelectionController
+import org.connectbot.terminal.SelectionMode
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
+import org.connectbot.terminal.VTermKey
 
 private const val LEG_BUFFER_BYTES = 256 * 1024
 private const val PREVIEW_BYTES = 16 * 1024
@@ -757,6 +760,17 @@ class DenViewModel internal constructor(
         it.copy(keyguardEntry = null)
     }
 
+    internal fun putKeyguardEntry(entry: KeyguardKeyEntry) {
+        mutableState.update {
+            it.copy(
+                form = it.form.copy(
+                    keyguardEntry = entry,
+                    authMethod = ConnectAuthMethod.KEYGUARD,
+                ),
+            )
+        }
+    }
+
     fun onKeyguardResultUnreadable(message: String) {
         mutableState.update {
             it.copy(connectError = "SSH key selection failed: $message")
@@ -836,6 +850,56 @@ class DenViewModel internal constructor(
         val emulator = terminals.terminal(session) ?: return
         emulator.dispatchKey(modifiers.modifierMask(), keyCode)
         modifiers.clearTransients()
+    }
+
+    private var selectionController: SelectionController? = null
+
+    fun onSelectionControllerAvailable(controller: SelectionController?) {
+        selectionController = controller
+    }
+
+    fun selectionActive(): Boolean = selectionController?.isSelectionActive == true
+
+    fun onExtraKeyPress(key: ExtraKey) {
+        if (cleared) {
+            return
+        }
+        val controller = selectionController
+        val active = controller?.isSelectionActive == true
+        when (key) {
+            ExtraKey.SELECT -> {
+                if (controller == null) {
+                    mutableState.update { it.copy(errorText = "Terminal is not ready") }
+                } else if (active) {
+                    controller.clearSelection()
+                } else {
+                    controller.startSelection(SelectionMode.CHARACTER)
+                }
+            }
+            ExtraKey.COPY -> {
+                if (active) {
+                    controller?.copySelection()
+                } else {
+                    mutableState.update { it.copy(errorText = "No selection active - press SEL first") }
+                }
+            }
+            ExtraKey.PASTE -> pasteTerminalClipboard(mutableState.value.selectedTab)
+            ExtraKey.ESC -> {
+                if (active) {
+                    controller?.clearSelection()
+                } else {
+                    dispatchSpecialKey(VTermKey.ESCAPE)
+                }
+            }
+            ExtraKey.UP -> if (active) controller?.moveSelectionUp() else dispatchSpecialKey(VTermKey.UP)
+            ExtraKey.DOWN -> if (active) controller?.moveSelectionDown() else dispatchSpecialKey(VTermKey.DOWN)
+            ExtraKey.LEFT -> if (active) controller?.moveSelectionLeft() else dispatchSpecialKey(VTermKey.LEFT)
+            ExtraKey.RIGHT -> if (active) controller?.moveSelectionRight() else dispatchSpecialKey(VTermKey.RIGHT)
+            else -> {
+                val keyCode = key.keyCode() ?: return
+                dispatchSpecialKey(keyCode)
+            }
+        }
     }
 
     fun dispatchMouseWheel(column: Int, row: Int, up: Boolean) {
@@ -1205,7 +1269,7 @@ class DenViewModel internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: SshHostKeyUnknownException) {
-            if (acknowledgedKey == null && config.hostKey == null && config.password != null) {
+            if (acknowledgedKey == null && config.hostKey == null) {
                 pendingHostKey = PendingHostKey(config, error.key, restore)
                 mutableState.update {
                     it.copy(

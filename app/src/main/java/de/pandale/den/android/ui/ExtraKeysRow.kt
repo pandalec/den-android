@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.connectbot.terminal.VTermKey
 
 internal const val EXTRA_KEYS_ROW_TAG = "extra-keys-row"
 
@@ -69,27 +68,11 @@ fun ExtraKeysRow(viewModel: DenViewModel) {
                 )
                 else -> ExtraKeyButton(
                     label = key.label,
-                    onClick = { viewModel.dispatchSpecialKey(key.keyCode()) },
+                    onClick = { viewModel.onExtraKeyPress(key) },
                 )
             }
         }
     }
-}
-
-private fun ExtraKey.keyCode(): Int = when (this) {
-    ExtraKey.ESC -> VTermKey.ESCAPE
-    ExtraKey.TAB -> VTermKey.TAB
-    ExtraKey.UP -> VTermKey.UP
-    ExtraKey.DOWN -> VTermKey.DOWN
-    ExtraKey.LEFT -> VTermKey.LEFT
-    ExtraKey.RIGHT -> VTermKey.RIGHT
-    ExtraKey.HOME -> VTermKey.HOME
-    ExtraKey.END -> VTermKey.END
-    ExtraKey.PGUP -> VTermKey.PAGEUP
-    ExtraKey.PGDN -> VTermKey.PAGEDOWN
-    ExtraKey.DEL -> VTermKey.DEL
-    ExtraKey.CTRL, ExtraKey.ALT, ExtraKey.SHIFT ->
-        throw IllegalArgumentException("modifier keys use sticky state")
 }
 
 @Composable

@@ -1,5 +1,7 @@
 package de.pandale.den.android.ui
 
+import org.connectbot.terminal.VTermKey
+
 enum class ExtraKey(val label: String) {
     ESC("ESC"),
     TAB("TAB"),
@@ -15,6 +17,9 @@ enum class ExtraKey(val label: String) {
     PGUP("PGUP"),
     PGDN("PGDN"),
     DEL("DEL"),
+    SELECT("SEL"),
+    COPY("COPY"),
+    PASTE("PASTE"),
 }
 
 data class ExtraKeysConfig(
@@ -48,8 +53,15 @@ data class ExtraKeysConfig(
 
     companion object {
         fun decode(enabled: Boolean, orderText: String?, visibleText: String?): ExtraKeysConfig {
-            val order = parseOrder(orderText) ?: ExtraKey.entries.toList()
-            val visible = parseVisible(visibleText) ?: order.toSet()
+            val savedOrder = parseOrderNames(orderText)
+            val order = savedOrder?.let { it + ExtraKey.entries.filter { key -> key !in it } }
+                ?: ExtraKey.entries.toList()
+            val savedVisible = parseVisible(visibleText)
+            val visible = when {
+                savedVisible == null -> order.toSet()
+                savedOrder == null -> savedVisible
+                else -> savedVisible + ExtraKey.entries.filter { key -> key !in savedOrder }
+            }
             return try {
                 ExtraKeysConfig(enabled, order, visible)
             } catch (_: IllegalArgumentException) {
@@ -62,16 +74,14 @@ data class ExtraKeysConfig(
         fun encodeVisible(visible: Set<ExtraKey>): String =
             ExtraKey.entries.filter { it in visible }.joinToString(",") { it.name }
 
-        private fun parseOrder(text: String?): List<ExtraKey>? {
+        private fun parseOrderNames(text: String?): List<ExtraKey>? {
             if (text == null) {
                 return null
             }
-            val order = text.split(',').map { name ->
+            val parsed = text.split(',').map { name ->
                 ExtraKey.entries.firstOrNull { it.name == name } ?: return null
             }
-            return order.takeIf {
-                it.size == ExtraKey.entries.size && it.toSet() == ExtraKey.entries.toSet()
-            }
+            return parsed.takeIf { it.toSet().size == it.size }
         }
 
         private fun parseVisible(text: String?): Set<ExtraKey>? {
@@ -86,4 +96,20 @@ data class ExtraKeysConfig(
             }
         }
     }
+}
+
+internal fun ExtraKey.keyCode(): Int? = when (this) {
+    ExtraKey.ESC -> VTermKey.ESCAPE
+    ExtraKey.TAB -> VTermKey.TAB
+    ExtraKey.UP -> VTermKey.UP
+    ExtraKey.DOWN -> VTermKey.DOWN
+    ExtraKey.LEFT -> VTermKey.LEFT
+    ExtraKey.RIGHT -> VTermKey.RIGHT
+    ExtraKey.HOME -> VTermKey.HOME
+    ExtraKey.END -> VTermKey.END
+    ExtraKey.PGUP -> VTermKey.PAGEUP
+    ExtraKey.PGDN -> VTermKey.PAGEDOWN
+    ExtraKey.DEL -> VTermKey.DEL
+    ExtraKey.CTRL, ExtraKey.ALT, ExtraKey.SHIFT,
+    ExtraKey.SELECT, ExtraKey.COPY, ExtraKey.PASTE -> null
 }
