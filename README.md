@@ -26,6 +26,23 @@ work.
 - Reconnect automatically after app switching or lock/unlock
 - Light, dark, and system themes with customizable terminal colors and fonts
 
+## Terminal keys
+
+The extra keys row sits above the keyboard and is configurable in Settings.
+Besides ESC, TAB, arrows, and modifiers it offers:
+
+- SEL: start a text selection at the cursor, or clear the active selection
+- Arrow keys: extend the selection while one is active
+- COPY: copy the selection to the Android clipboard
+- ESC: cancel the active selection
+- PASTE: paste the Android clipboard into the terminal. Images are written to
+  a file on the host and their path is typed as `@/tmp/den-paste-...`; press
+  Enter in vibe to attach the image
+
+Long-press and drag on the terminal also selects text. Connecting with a key
+to a new host shows the host key fingerprint for acceptance (trust on first
+use).
+
 ## Requirements
 
 - Android 8.0 or newer
