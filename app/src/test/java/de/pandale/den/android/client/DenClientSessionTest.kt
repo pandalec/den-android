@@ -751,6 +751,31 @@ class DenClientSessionTest {
         expectIllegalState { session.putClipboard("image/png", data) }
     }
 
+    @Test
+    fun pasteImageFileWritesRawBytesToHostAndReturnsPath() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        val data = "aGVsbG8="
+
+        expectIllegalState { session.pasteImageFile("image/png", data) }
+        session.takeover(WORKSPACE, session.createRoute())
+        val path = session.pasteImageFile("image/png", data)
+
+        assertTrue(path.startsWith("/tmp/den-paste-"))
+        assertTrue(path.endsWith(".png"))
+        assertEquals(listOf(DenCommand.pasteImageFile(path)), transport.stdinCommands)
+        assertTrue(transport.stdinPayloads.single().contentEquals("hello".encodeToByteArray()))
+        assertFalse(transport.stdinCommands.single().contains(data))
+
+        val jpegPath = session.pasteImageFile("image/jpeg", data)
+        assertTrue(jpegPath.endsWith(".jpg"))
+        val otherPath = session.pasteImageFile("image/x-weird", data)
+        assertTrue(otherPath.endsWith(".img"))
+
+        session.detach()
+        expectIllegalState { session.pasteImageFile("image/png", data) }
+    }
+
     @Test(timeout = 20_000)
     fun toolOpenAllowsEnsureTabBeforeCommandReturns() = runSessionTest {
         val transport = FakeTransport()
