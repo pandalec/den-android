@@ -31,6 +31,7 @@ data class HostKeyPromptState(
 data class DenUiState(
     val page: DenPage = DenPage.CONNECT,
     val busy: Boolean = false,
+    val reloading: Boolean = false,
     val form: ConnectFormState = ConnectFormState(),
     val connectError: String? = null,
     val hostKeyPrompt: HostKeyPromptState? = null,
@@ -49,6 +50,7 @@ data class DenUiState(
     val attachedCount: Int = 0,
     val tabs: List<TabRowState> = emptyList(),
     val selectedTab: String? = null,
+    val tabPreviews: Map<String, String> = emptyMap(),
     val statusText: String? = null,
     val notifyText: String? = null,
     val errorText: String? = null,

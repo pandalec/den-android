@@ -16,14 +16,18 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -39,6 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +64,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -131,18 +137,52 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
             }
         },
     ) { innerPadding ->
-        val pageModifier = if (state.page == DenPage.ATTACHED) {
-            Modifier
-        } else {
-            Modifier.padding(innerPadding)
+        Box(modifier = Modifier.fillMaxSize()) {
+            val pageModifier = if (state.page == DenPage.ATTACHED) {
+                Modifier
+            } else {
+                Modifier.padding(innerPadding)
+            }
+            when (state.page) {
+                DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier, onConnect)
+                DenPage.WORKSPACES -> WorkspacesPage(state, viewModel, pageModifier)
+                DenPage.ATTACHED -> AttachedPage(state, viewModel, pageModifier)
+                DenPage.TAB_OVERVIEW -> TabOverviewPage(state, viewModel, pageModifier)
+                DenPage.SETTINGS -> SettingsPage(state, viewModel, pageModifier)
+                DenPage.INFO -> InfoPage(viewModel, pageModifier)
+            }
+            if (state.reloading) {
+                ReloadingNotice(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars),
+                )
+            }
         }
-        when (state.page) {
-            DenPage.CONNECT -> ConnectPage(state, viewModel, pageModifier, onConnect)
-            DenPage.WORKSPACES -> WorkspacesPage(state, viewModel, pageModifier)
-            DenPage.ATTACHED -> AttachedPage(state, viewModel, pageModifier)
-            DenPage.TAB_OVERVIEW -> TabOverviewPage(state, viewModel, pageModifier)
-            DenPage.SETTINGS -> SettingsPage(state, viewModel, pageModifier)
-            DenPage.INFO -> InfoPage(viewModel, pageModifier)
+    }
+}
+
+@Composable
+private fun ReloadingNotice(modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+            )
+            Text(
+                text = stringResource(R.string.reloading_notice),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 }
@@ -1011,6 +1051,7 @@ private fun TabOverviewButton(state: DenUiState, viewModel: DenViewModel) {
 
 @Composable
 private fun TabOverviewPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
+    val terminalTheme = state.resolvedTerminalTheme
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1027,9 +1068,31 @@ private fun TabOverviewPage(state: DenUiState, viewModel: DenViewModel, modifier
                 Text(stringResource(R.string.settings_back))
             }
         }
+        if (state.workspaces.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.tab_overview_workspaces),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.workspaces, key = { it.name }) { workspace ->
+                    val current = workspace.name == state.workspace
+                    val switchDescription = stringResource(
+                        R.string.tab_overview_switch_workspace,
+                        workspace.name,
+                    )
+                    FilterChip(
+                        selected = current,
+                        onClick = { viewModel.switchWorkspace(workspace.name) },
+                        enabled = !state.busy && !current,
+                        label = { Text(workspace.name, maxLines = 1) },
+                        modifier = Modifier.semantics { contentDescription = switchDescription },
+                    )
+                }
+            }
+        }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 140.dp),
-            modifier = Modifier.fillMaxSize(),
+            columns = GridCells.Adaptive(minSize = 160.dp),
+            modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1042,7 +1105,6 @@ private fun TabOverviewPage(state: DenUiState, viewModel: DenViewModel, modifier
                     enabled = !state.busy,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(120.dp)
                         .semantics { contentDescription = openDescription },
                     colors = CardDefaults.cardColors(
                         containerColor = if (selected) {
@@ -1052,37 +1114,51 @@ private fun TabOverviewPage(state: DenUiState, viewModel: DenViewModel, modifier
                         },
                     ),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(end = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = tab.title,
                                 style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = tab.session,
-                                style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = stringResource(R.string.tab_overview_selected),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(72.dp)
+                                .background(
+                                    terminalTheme.backgroundColor,
+                                    RoundedCornerShape(4.dp),
+                                )
+                                .padding(4.dp),
+                        ) {
+                            Text(
+                                text = state.tabPreviews[tab.session].orEmpty(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 7.sp,
+                                lineHeight = 9.sp,
+                                color = terminalTheme.foregroundColor,
+                                maxLines = 7,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = stringResource(R.string.tab_overview_selected),
-                                modifier = Modifier.align(Alignment.TopEnd),
-                            )
-                        }
+                        Text(
+                            text = tab.session,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

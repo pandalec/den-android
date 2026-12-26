@@ -50,6 +50,10 @@ private const val PING =
     """{"protocol_version":2,"protocol_min":2,"version":"0.10.9","backend":"niri","compositor":true,"capabilities":48}"""
 private const val ROWS =
     """[{"name":"ws-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000,"cwd":"file://den-d/work/one"}]"""
+private const val TWO_WORKSPACES =
+    """[{"name":"ws-one","kind":"workspace","display":"one","workspace":null,"created":40,"pid":1000,"cwd":"file://den-d/work/one"},""" +
+    """{"name":"ws-two","kind":"workspace","display":"two","workspace":null,"created":41,"pid":1001,"cwd":"file://den-d/work/two"}]"""
+private const val TWO_ZMX = "ws-one\nws-two\n"
 private const val ZMX = "ws-one\n"
 
 private class NavLeg(
@@ -59,6 +63,7 @@ private class NavLeg(
     override val output = Channel<ByteArray>(Channel.UNLIMITED)
     val inputs = mutableListOf<ByteArray>()
     var closed = false
+    var resizeFailure: Exception? = null
 
     override suspend fun writeInput(data: ByteArray) {
         inputs += data.copyOf()
@@ -69,7 +74,10 @@ private class NavLeg(
         heightRows: Int,
         widthPixels: Int,
         heightPixels: Int,
-    ): Boolean = true
+    ): Boolean {
+        resizeFailure?.let { throw it }
+        return true
+    }
 
     override suspend fun close() {
         closed = true
@@ -130,8 +138,8 @@ private class NavTransport : RouteBridgeTransport, StdinWorkspaceTransport {
     var eagerOutput: ByteArray? = null
     var routeStarted: CompletableDeferred<Unit>? = null
     var routeGate: CompletableDeferred<Unit>? = null
-    private var rowsText = ROWS
-    private var zmxText = ZMX
+    var rowsText = ROWS
+    var zmxText = ZMX
 
     override suspend fun exec(command: String): CommandResult {
         execCommands += command
@@ -196,6 +204,7 @@ private class NavTerminalFactory : DenTerminalFactory {
     val writes = Collections.synchronizedList(mutableListOf<Pair<String, ByteArray>>())
     val keyboardInputs = Collections.synchronizedMap(mutableMapOf<String, (ByteArray) -> Unit>())
     val clipboardCopies = Collections.synchronizedMap(mutableMapOf<String, (String) -> Unit>())
+    val resizes = Collections.synchronizedMap(mutableMapOf<String, (TerminalDimensions) -> Unit>())
     val pastes = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
     val characterDispatches = Collections.synchronizedList(mutableListOf<Pair<String, Pair<Int, Int>>>())
 
@@ -207,6 +216,7 @@ private class NavTerminalFactory : DenTerminalFactory {
     ): DenTerminal {
         keyboardInputs[session] = onKeyboardInput
         clipboardCopies[session] = onClipboardCopy
+        resizes[session] = onResize
         return object : DenTerminal {
             override val emulator = null
             override fun writeInput(data: ByteArray) {
@@ -1302,6 +1312,185 @@ class DenViewModelNavigationTest {
             )
             assertTrue(transport.stdinCommands.isEmpty())
             assertTrue(terminalFactory.pastes.isEmpty())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun tabOverviewShowsStrippedPreviewsAndWorkspaceList() = runBlocking {
+        val transport = NavTransport()
+        transport.rowsText = TWO_WORKSPACES
+        transport.zmxText = TWO_ZMX
+        val terminalFactory = NavTerminalFactory()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, terminalFactory = terminalFactory)
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+            transport.legs.first().output.trySend(
+                "\u001b[31mhello\u001b[0m\nworld\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007"
+                    .encodeToByteArray(),
+            )
+            awaitUntil(target) { it.outputText.contains("hello") }
+
+            target.openTabOverview()
+
+            val state = awaitUntil(target) {
+                it.page == DenPage.TAB_OVERVIEW && it.workspaces.size == 2
+            }
+            assertEquals("hello\nworldlink", state.tabPreviews[session])
+            assertEquals(listOf("ws-one", "ws-two"), state.workspaces.map { it.name })
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun switchWorkspaceAttachesToOtherWorkspace() = runBlocking {
+        val transport = NavTransport()
+        transport.rowsText = TWO_WORKSPACES
+        transport.zmxText = TWO_ZMX
+        val terminalFactory = NavTerminalFactory()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, terminalFactory = terminalFactory)
+        try {
+            attachWorkspace(target)
+            target.openTabOverview()
+            awaitUntil(target) { it.page == DenPage.TAB_OVERVIEW && it.workspaces.size == 2 }
+
+            target.switchWorkspace("ws-two")
+
+            val state = awaitUntil(target) {
+                it.page == DenPage.ATTACHED && it.workspace == "ws-two" &&
+                    !it.busy && !it.reloading
+            }
+            assertEquals("ws-two", state.selectedTab)
+            assertEquals(listOf("ws-two"), state.tabs.map { it.session })
+            assertTrue(terminalFactory.resizes.containsKey("ws-two"))
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun switchWorkspaceToCurrentWorkspaceIsNoOp() = runBlocking {
+        val transport = NavTransport()
+        transport.rowsText = TWO_WORKSPACES
+        transport.zmxText = TWO_ZMX
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            target.openTabOverview()
+            awaitUntil(target) { it.page == DenPage.TAB_OVERVIEW }
+
+            target.switchWorkspace("ws-one")
+
+            delay(100)
+            val state = target.state.value
+            assertEquals(DenPage.TAB_OVERVIEW, state.page)
+            assertEquals("ws-one", state.workspace)
+            assertFalse(state.busy)
+            assertFalse(state.reloading)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun resizeErrorShowsForDeadLegButNotForDetachedLeg() = runBlocking {
+        val transport = NavTransport()
+        transport.rowsText = TWO_WORKSPACES
+        transport.zmxText = TWO_ZMX
+        val terminalFactory = NavTerminalFactory()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, terminalFactory = terminalFactory)
+        try {
+            attachWorkspace(target)
+            target.openTabOverview()
+            awaitUntil(target) { it.page == DenPage.TAB_OVERVIEW && it.workspaces.size == 2 }
+            target.switchWorkspace("ws-two")
+            awaitUntil(target) {
+                it.page == DenPage.ATTACHED && it.workspace == "ws-two" &&
+                    !it.busy && !it.reloading
+            }
+
+            transport.legs.last().resizeFailure = IOException("channel is dead")
+            terminalFactory.resizes.getValue("ws-two")
+                .invoke(TerminalDimensions(24, 80, 800, 600))
+            awaitUntil(target) { it.errorText?.startsWith("Terminal resize failed") == true }
+
+            target.dismissError()
+            terminalFactory.resizes.getValue("ws-one")
+                .invoke(TerminalDimensions(24, 80, 800, 600))
+            delay(300)
+            assertNull(target.state.value.errorText)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun resizeErrorSuppressedForAttachStateFailures() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport, terminalFactory = terminalFactory)
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab!!
+            val leg = transport.legs.last()
+            val resize = terminalFactory.resizes.getValue(session)
+
+            leg.resizeFailure =
+                IllegalArgumentException("resize names an unattached session: $session")
+            resize.invoke(TerminalDimensions(24, 80, 800, 600))
+            delay(300)
+            assertNull(target.state.value.errorText)
+
+            leg.resizeFailure = IllegalStateException("no workspace attached")
+            resize.invoke(TerminalDimensions(24, 80, 800, 600))
+            delay(300)
+            assertNull(target.state.value.errorText)
+
+            leg.resizeFailure = IOException("channel is dead")
+            resize.invoke(TerminalDimensions(24, 80, 800, 600))
+            awaitUntil(target) { it.errorText?.startsWith("Terminal resize failed") == true }
+            Unit
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun backgroundedRouteCloseShowsErrorAndResumeReconnects() = runBlocking {
+        val created = Collections.synchronizedList(mutableListOf<NavTransport>())
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            NavTransport(),
+            transportFactory = { NavTransport().also { created += it } },
+        )
+        try {
+            attachWorkspace(target)
+            val first = created.first()
+            assertEquals(1, first.bridges.size)
+
+            target.onHostPause()
+            first.bridges.single().finish()
+            awaitUntil(target) { it.errorText?.startsWith("Route ") == true }
+            assertEquals(DenPage.ATTACHED, target.state.value.page)
+
+            target.onHostResume()
+
+            val state = awaitUntil(target) {
+                it.page == DenPage.ATTACHED && !it.reloading && !it.busy && created.size >= 2
+            }
+            assertEquals(WORKSPACE, state.workspace)
+            assertEquals(WORKSPACE, state.selectedTab)
+            assertEquals(2, created.size)
         } finally {
             viewModelStore.clear()
         }

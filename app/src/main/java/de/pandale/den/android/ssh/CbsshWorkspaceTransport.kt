@@ -26,6 +26,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.connectbot.sshlib.AuthResult
 import org.connectbot.sshlib.ConnectResult
 import org.connectbot.sshlib.PortForwarder
@@ -408,6 +409,7 @@ private fun closeQuietly(resource: Closeable) {
 
 private const val ROUTE_PIPE_BYTES = 65536
 private const val MAX_ROUTE_STDERR_BYTES = 16 * 1024
+private const val ATTACH_EXIT_INFO_TIMEOUT_MS = 5_000L
 
 private class CbsshAttachLeg(
     override val identity: SessionIdentity,
@@ -447,6 +449,8 @@ private class CbsshAttachLeg(
                 }
                 if (closed.get()) {
                     channel.close()
+                } else if (remoteExited()) {
+                    channel.close()
                 } else {
                     channel.close(SshTransportException("attach channel closed unexpectedly"))
                 }
@@ -467,6 +471,11 @@ private class CbsshAttachLeg(
 
     override suspend fun awaitReady() {
         ready.await()
+    }
+
+    private suspend fun remoteExited(): Boolean {
+        val exit = withTimeoutOrNull(ATTACH_EXIT_INFO_TIMEOUT_MS) { session.exitInfo.await() }
+        return exit != null
     }
 
     private fun markOutput() {

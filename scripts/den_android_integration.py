@@ -47,7 +47,7 @@ SUITES = [
     ("workflow-menu-workspaces-refresh", f"{WORKFLOW}#menuWorkspacesKeepsSessionAndRefreshListsNewWorkspace", 1),
     ("workflow-tab-overview", f"{WORKFLOW}#tabOverviewSelectsTabDismissesAndRoutesInput", 1),
     ("termlib", "de.pandale.den.android.DenTermlibEmulatorTest", 6),
-    ("clipboard", "de.pandale.den.android.DenClipboardAcceptanceTest", 2),
+    ("clipboard", "de.pandale.den.android.DenClipboardAcceptanceTest", 3),
     ("password-form", "de.pandale.den.android.DenPasswordFormAcceptanceTest", 7),
     ("known-hosts", "de.pandale.den.android.DenKnownHostAcceptanceTest", 1),
     ("host-key-prompt", "de.pandale.den.android.DenHostKeyPromptAcceptanceTest", 2),

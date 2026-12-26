@@ -19,11 +19,13 @@ work.
 
 - Connect to a den host over SSH (private key or password)
 - See existing workspaces and take them over
-- Switch between tabs in a workspace
+- Switch between tabs in a workspace from the tab overview, which shows a
+  preview of each tab and lists the other workspaces for direct switching
 - Open configured tools (lazygit, yazi, etc.) as new tabs
 - Share text and image clipboard with the host
 - Full terminal emulation with touch input, extra keys, and mouse support
-- Reconnect automatically after app switching or lock/unlock
+- Reconnect automatically after app switching or lock/unlock, with a
+  reconnecting notice while the session loads
 - Light, dark, and system themes with customizable terminal colors and fonts
 
 ## Terminal keys
