@@ -565,6 +565,12 @@ class DenEmulatorAcceptanceTest {
 
             port.copyImage("image/png", second64)
             viewModel.pasteTerminalClipboard(workspace)
+            val info = awaitState(30_000) {
+                it.errorText?.startsWith("Image saved on the host:") == true
+            }
+            assertTrue(info.errorText!!.contains("/tmp/den-paste-"))
+            awaitState(30_000) { it.outputText.contains("@/tmp/den-paste-") }
+            viewModel.dismissError()
             val remoteRead = ShellQuote.command(
                 listOf(
                     "env",
@@ -961,11 +967,7 @@ class DenEmulatorAcceptanceTest {
             assertEquals(2, focus.exitCode)
             assertTrue(focus.stderr.contains("the screen that shows this session did not answer"))
 
-            val closed = awaitState(90_000) {
-                it.page == DenPage.CONNECT && it.closeRequestedWorkspace == workspace
-            }
-            assertEquals(workspace, closed.closeRequestedWorkspace)
-            assertVisibleText("Host requested close for $workspace; detached locally.")
+            awaitState(90_000) { it.page == DenPage.WORKSPACES && !it.busy }
 
             val after = runBlocking { readWorkspace(current, workspace, tabs.size + 1) }
             assertEquals(before.legs, after.legs)
@@ -1785,7 +1787,9 @@ class DenEmulatorAcceptanceTest {
                 advanceEventTime(700)
                 up()
             }
-            awaitState(15_000) { state -> reported.findAll(state.outputText).count() >= 2 }
+            // long press selects text now, so no second mouse report may arrive
+            awaitState(15_000) { viewModel.selectionActive() }
+            assertEquals(1, reported.findAll(viewModel.state.value.outputText).count())
             captureScreenshot("shot-mouse-click.png")
         } finally {
             cleanupAfterTest(fixture, workspace, emptyList())

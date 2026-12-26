@@ -1,5 +1,6 @@
 package de.pandale.den.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -90,6 +91,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -137,6 +139,12 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
             }
         },
     ) { innerPadding ->
+        val keyboardController = LocalSoftwareKeyboardController.current
+        LaunchedEffect(state.page) {
+            if (state.page != DenPage.ATTACHED) {
+                keyboardController?.hide()
+            }
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             val pageModifier = if (state.page == DenPage.ATTACHED) {
                 Modifier
@@ -1052,6 +1060,7 @@ private fun TabOverviewButton(state: DenUiState, viewModel: DenViewModel) {
 @Composable
 private fun TabOverviewPage(state: DenUiState, viewModel: DenViewModel, modifier: Modifier) {
     val terminalTheme = state.resolvedTerminalTheme
+    BackHandler { viewModel.closeTabOverview() }
     Column(
         modifier = modifier
             .fillMaxSize()
