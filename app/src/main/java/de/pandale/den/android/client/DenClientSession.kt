@@ -65,6 +65,8 @@ interface DenClientSessionListener {
 
     fun onClipboard(mime: String, data: String) {}
 
+    fun onOpenUrl(url: String) {}
+
     fun onCloseRequested(workspace: String) {}
 
     fun onRouteClosed(route: ViewerRoute, error: Throwable?) {}
@@ -129,6 +131,7 @@ internal class ClientRequestHandler(
             is ClientRequest.Status -> handleStatus(state, parsed)
             is ClientRequest.Notify -> handleNotify(state, parsed)
             is ClientRequest.Clipboard -> handleClipboard(parsed)
+            is ClientRequest.OpenUrl -> handleOpenUrl(parsed)
             is ClientRequest.Close -> handleClose(state, parsed)
             is ClientRequest.OpenWorkspace -> handleOpenWorkspace(state, parsed)
             is ClientRequest.EnsureTab -> handleEnsureTab(state, parsed)
@@ -164,6 +167,11 @@ internal class ClientRequestHandler(
     private fun handleClipboard(request: ClientRequest.Clipboard): JsonObject {
         listener.onClipboard(request.mime, request.data)
         return okReply("clipboard")
+    }
+
+    private fun handleOpenUrl(request: ClientRequest.OpenUrl): JsonObject {
+        listener.onOpenUrl(request.url)
+        return okReply("open-url")
     }
 
     private fun handleClose(state: ControllerState, request: ClientRequest.Close): JsonObject {
@@ -559,6 +567,26 @@ class DenClientSession internal constructor(
             val source = transport as? StdinWorkspaceTransport
                 ?: throw IllegalStateException("SSH transport does not support clipboard input")
             source.exec(DenCommand.clipboard(mime), data.encodeToByteArray()).requireSuccess()
+        }
+    }
+
+    suspend fun pasteImageFile(mime: String, data: String): String {
+        return withLock {
+            checkOpen()
+            check(controller.state() != null) { "no workspace attached" }
+            val bytes = ClientRequestParser.decodeImageData(data)
+            val source = transport as? StdinWorkspaceTransport
+                ?: throw IllegalStateException("SSH transport does not support file input")
+            val extension = when (mime.substringAfter('/', "")) {
+                "png" -> "png"
+                "jpeg" -> "jpg"
+                "gif" -> "gif"
+                "webp" -> "webp"
+                else -> "img"
+            }
+            val path = "/tmp/den-paste-${java.util.UUID.randomUUID()}.$extension"
+            source.exec(DenCommand.pasteImageFile(path), bytes).requireSuccess()
+            path
         }
     }
 

@@ -152,6 +152,42 @@ class ClientRequestTest {
     }
 
     @Test
+    fun openUrlParsesAndRoundTrips() {
+        val request = ClientRequestParser.parse(
+            """{"op":"open-url","url":"https://github.com/pandalec/den"}""",
+        )
+        assertEquals(ClientRequest.OpenUrl("https://github.com/pandalec/den"), request)
+        assertEquals(request, ClientRequestParser.parse(ClientRequestParser.encode(request)))
+    }
+
+    @Test
+    fun openUrlRejectsInvalidUrls() {
+        reject("""{"op":"open-url","url":"javascript:alert(1)"}""")
+        reject("""{"op":"open-url","url":"file:///etc/passwd"}""")
+        reject("""{"op":"open-url","url":"ftp://example.com/x"}""")
+        reject("""{"op":"open-url","url":"github.com/pandalec/den"}""")
+        reject("""{"op":"open-url","url":""}""")
+        reject("""{"op":"open-url","url":"https://example.com/${"a".repeat(2029)}"}""")
+        reject("""{"op":"open-url"}""")
+        reject("""{"op":"open-url","url":42}""")
+        reject(obj("op" to str("open-url"), "url" to str("https://example.com/" + '\u0007' + "bell")))
+    }
+
+    @Test
+    fun openUrlValidatorMatchesTheDenRule() {
+        assertTrue(OpenUrlValidator.isValid("http://example.com"))
+        assertTrue(OpenUrlValidator.isValid("https://example.com/path?q=1"))
+        assertTrue(OpenUrlValidator.isValid("HTTPS://EXAMPLE.COM"))
+        assertTrue(OpenUrlValidator.isValid("mailto:panda@example.com"))
+        assertTrue(OpenUrlValidator.isValid("https://example.com/${"a".repeat(2028)}"))
+        assertFalse(OpenUrlValidator.isValid(" https://example.com"))
+        assertFalse(OpenUrlValidator.isValid("http://example.com\n"))
+        assertFalse(OpenUrlValidator.isValid("vscode://file/x"))
+        assertFalse(OpenUrlValidator.isValid("https://example.com/${"a".repeat(2029)}"))
+        assertFalse(OpenUrlValidator.isValid("example.com"))
+    }
+
+    @Test
     fun encodeProducesDenWireShapeForEveryOp() {
         val cases = listOf(
             ClientRequest.OpenWorkspace("w", listOf("w:t"), "s") to
@@ -168,6 +204,8 @@ class ClientRequestTest {
                 """{"op":"status","session":"w:t","status":"building"}""",
             ClientRequest.Clipboard("image/png", "QQ==") to
                 """{"op":"clipboard","mime":"image/png","data":"QQ=="}""",
+            ClientRequest.OpenUrl("https://example.com/x") to
+                """{"op":"open-url","url":"https://example.com/x"}""",
             ClientRequest.Notify("w:t", "body") to
                 """{"op":"notify","session":"w:t","body":"body"}""",
         )
@@ -193,6 +231,8 @@ class ClientRequestTest {
                 ClientRequest.Status("w:t", "s"),
             """{"op":"clipboard","mime":"image/png","data":"QQ==","bytes":1}""" to
                 ClientRequest.Clipboard("image/png", "QQ=="),
+            """{"op":"open-url","url":"https://example.com","future":true}""" to
+                ClientRequest.OpenUrl("https://example.com"),
             """{"op":"notify","session":"w:t","body":"b","urgent":true}""" to
                 ClientRequest.Notify("w:t", "b"),
         )

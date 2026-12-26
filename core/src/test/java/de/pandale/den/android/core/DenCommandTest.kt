@@ -17,7 +17,10 @@ class DenCommandTest {
         assertEquals("'den' 'list' '--json'", DenCommand.list())
         assertEquals("'den' 'ping' '--json'", DenCommand.ping())
         assertEquals("'den' 'tools' '--json'", DenCommand.tools())
-        assertEquals("'sh' '-c' 'hostname'", DenCommand.hostname())
+        assertEquals(
+            "'sh' '-c' 'cat /proc/sys/kernel/hostname 2>/dev/null || uname -n 2>/dev/null || hostname 2>/dev/null'",
+            DenCommand.hostname(),
+        )
         assertEquals("'den' 'clipboard' 'image/png'", DenCommand.clipboard("image/png"))
         assertEquals(
             "'env' 'DEN_SESSION=workspace-one:editor' 'DEN_WORKSPACE=workspace-one' " +
@@ -173,5 +176,45 @@ class DenCommandTest {
         val path = "/" + "a".repeat(106)
         assertEquals(107, path.toByteArray(Charsets.UTF_8).size)
         assertEquals(path, ViewerRoute(path, "android-1").path)
+    }
+
+    @Test
+    fun hostnameCommandWorksWithoutTheHostnameBinary() {
+        val expected = java.io.File("/proc/sys/kernel/hostname").readText().trim()
+        assumeTrue(expected.isNotEmpty())
+        val process = ProcessBuilder("sh", "-c", DenCommand.hostname())
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        val exit = process.waitFor()
+        assertEquals("hostname command failed: $output", 0, exit)
+        assertEquals(expected, output)
+    }
+
+    @Test
+    fun pasteImageFileWritesStdinToTheGivenPath() {
+        val dir = java.nio.file.Files.createTempDirectory("den-paste-test").toFile()
+        val target = java.io.File(dir, "image.png")
+        val process = ProcessBuilder("sh", "-c", DenCommand.pasteImageFile(target.absolutePath))
+            .redirectErrorStream(true)
+            .start()
+        process.outputStream.write(byteArrayOf(1, 2, 3, -1))
+        process.outputStream.close()
+        val exit = process.waitFor()
+        assertEquals("paste command failed", 0, exit)
+        assertEquals(4, target.length())
+        assertEquals(1.toByte(), target.readBytes()[0])
+        assertEquals((-1).toByte(), target.readBytes()[3])
+        val mode = java.nio.file.Files.getPosixFilePermissions(target.toPath())
+        assertEquals(
+            setOf(java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE),
+            mode,
+        )
+        dir.deleteRecursively()
+    }
+
+    private fun assumeTrue(value: Boolean) {
+        org.junit.Assume.assumeTrue(value)
     }
 }

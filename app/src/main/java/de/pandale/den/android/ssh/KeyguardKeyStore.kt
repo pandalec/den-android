@@ -9,6 +9,8 @@ data class KeyguardKeyEntry(
     val description: String,
     val publicKeyType: String,
     val publicKeyBlob: ByteArray,
+    val providerPackage: String = "",
+    val providerLabel: String = "",
 )
 
 class KeyguardKeyStore(context: Context) {
@@ -24,6 +26,8 @@ class KeyguardKeyStore(context: Context) {
             .putString("${key}_description", entry.description)
             .putString("${key}_type", entry.publicKeyType)
             .putString("${key}_blob", android.util.Base64.encodeToString(entry.publicKeyBlob, android.util.Base64.NO_WRAP))
+            .putString("${key}_provider_package", entry.providerPackage)
+            .putString("${key}_provider_label", entry.providerLabel)
             .apply()
     }
 
@@ -34,7 +38,9 @@ class KeyguardKeyStore(context: Context) {
         val type = prefs.getString("${key}_type", "") ?: ""
         val blobBase64 = prefs.getString("${key}_blob", null) ?: return null
         val blob = android.util.Base64.decode(blobBase64, android.util.Base64.NO_WRAP)
-        return KeyguardKeyEntry(keyId, description, type, blob)
+        val providerPackage = prefs.getString("${key}_provider_package", "") ?: ""
+        val providerLabel = prefs.getString("${key}_provider_label", "") ?: ""
+        return KeyguardKeyEntry(keyId, description, type, blob, providerPackage, providerLabel)
     }
 
     fun remove(host: String, port: Int) {
@@ -44,6 +50,8 @@ class KeyguardKeyStore(context: Context) {
             .remove("${key}_description")
             .remove("${key}_type")
             .remove("${key}_blob")
+            .remove("${key}_provider_package")
+            .remove("${key}_provider_label")
             .apply()
     }
 
@@ -60,7 +68,11 @@ class KeyguardKeyStore(context: Context) {
             val type = all["${hostKey}_type"] as? String ?: ""
             val blobBase64 = all["${hostKey}_blob"] as? String ?: continue
             val blob = android.util.Base64.decode(blobBase64, android.util.Base64.NO_WRAP)
-            result[hostKey] = KeyguardKeyEntry(keyId, description, type, blob)
+            val providerPackage = all["${hostKey}_provider_package"] as? String ?: ""
+            val providerLabel = all["${hostKey}_provider_label"] as? String ?: ""
+            result[hostKey] = KeyguardKeyEntry(
+                keyId, description, type, blob, providerPackage, providerLabel,
+            )
         }
         return result
     }

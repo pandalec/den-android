@@ -37,6 +37,10 @@ sealed class ClientRequest {
         val data: String,
     ) : ClientRequest()
 
+    data class OpenUrl(
+        val url: String,
+    ) : ClientRequest()
+
     data class Notify(
         val session: String,
         val body: String,
@@ -65,6 +69,7 @@ object ClientRequestParser {
             "close" -> parseClose(root)
             "status" -> parseStatus(root)
             "clipboard" -> parseClipboard(root)
+            "open-url" -> parseOpenUrl(root)
             "notify" -> parseNotify(root)
             else -> throw SerializationException("unknown client request op")
         }
@@ -114,6 +119,12 @@ object ClientRequestParser {
                     "op" to JsonPrimitive("clipboard"),
                     "mime" to JsonPrimitive(request.mime),
                     "data" to JsonPrimitive(request.data),
+                ),
+            )
+            is ClientRequest.OpenUrl -> JsonObject(
+                linkedMapOf<String, JsonElement>(
+                    "op" to JsonPrimitive("open-url"),
+                    "url" to JsonPrimitive(request.url),
                 ),
             )
             is ClientRequest.Notify -> JsonObject(
@@ -228,6 +239,14 @@ object ClientRequestParser {
         }
         decodeImageData(data)
         return ClientRequest.Clipboard(mime, data)
+    }
+
+    private fun parseOpenUrl(root: JsonObject): ClientRequest {
+        val url = root.requiredString("url")
+        if (!OpenUrlValidator.isValid(url)) {
+            throw SerializationException("open-url carries an unsupported or invalid URL")
+        }
+        return ClientRequest.OpenUrl(url)
     }
 
     private fun parseNotify(root: JsonObject): ClientRequest {
@@ -355,5 +374,26 @@ object ClientRequestParser {
             '/' -> 63
             else -> -1
         }
+    }
+}
+
+object OpenUrlValidator {
+    const val MAX_URL_CHARS = 2048
+
+    fun isValid(url: String): Boolean {
+        if (url.isEmpty() || url.codePointCount(0, url.length) > MAX_URL_CHARS) {
+            return false
+        }
+        if (url.any { char -> char.isISOControl() }) {
+            return false
+        }
+        val colon = url.indexOf(':')
+        if (colon < 0) {
+            return false
+        }
+        val scheme = url.substring(0, colon)
+        return scheme.equals("http", ignoreCase = true) ||
+            scheme.equals("https", ignoreCase = true) ||
+            scheme.equals("mailto", ignoreCase = true)
     }
 }

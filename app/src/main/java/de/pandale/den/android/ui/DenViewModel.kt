@@ -5,6 +5,7 @@ import de.pandale.den.android.client.DenClientSession
 import de.pandale.den.android.client.DenClientSessionListener
 import de.pandale.den.android.client.RouteBridgeTransport
 import de.pandale.den.android.core.ControllerState
+import de.pandale.den.android.core.OpenUrlValidator
 import de.pandale.den.android.core.ViewerRoute
 import de.pandale.den.android.core.WorkspaceAttach
 import de.pandale.den.android.core.WorkspacePicker
@@ -17,7 +18,9 @@ import de.pandale.den.android.ssh.KeyguardKeyEntry
 import de.pandale.den.android.ssh.KeyguardKeyStore
 import de.pandale.den.android.ssh.KeyguardUserInteractionRequired
 import de.pandale.den.android.ssh.OpenSshPublicKey
+import de.pandale.den.android.ssh.ProviderChoiceRequired
 import de.pandale.den.android.ssh.SshHostKeyUnknownException
+import de.pandale.den.android.ssh.SshInstallCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -141,8 +144,11 @@ class DenViewModel internal constructor(
     )
     val keyguardInteraction: SharedFlow<android.app.PendingIntent> = mutableKeyguardInteraction
 
+    private val mutableLinkEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val linkEvents: SharedFlow<String> = mutableLinkEvents
+
     @Volatile
-    private var hostResumed = false
+    private var hostResumed = true
 
     private val buffers = LegOutputBuffers(LEG_BUFFER_BYTES)
     private val mouseModes = TerminalMouseModeTracker()
@@ -301,6 +307,13 @@ class DenViewModel internal constructor(
                 }
             }
 
+            override fun onOpenUrl(url: String) {
+                if (isStale()) {
+                    return
+                }
+                openUrl(url)
+            }
+
             override fun onCloseRequested(workspace: String) {
                 if (isStale()) {
                     return
@@ -309,7 +322,7 @@ class DenViewModel internal constructor(
                     operationMutex.withLock {
                         mutableState.update { it.copy(busy = true) }
                         try {
-                            performDetach(workspace)
+                            returnToOverviewAfterClose(workspace)
                         } finally {
                             mutableState.update { it.copy(busy = false) }
                         }
@@ -332,6 +345,13 @@ class DenViewModel internal constructor(
 
             override fun onLegClosed(session: String, error: Throwable?) {
                 if (isStale()) {
+                    return
+                }
+                // While backgrounded, Android drops the SSH connection and all
+                // leg channels close. Don't remove tabs - the reconnect on
+                // resume re-establishes them. Processing closures here would
+                // tear down the session before reconnect can happen.
+                if (!hostResumed) {
                     return
                 }
                 val current = mutableState.value
@@ -373,9 +393,6 @@ class DenViewModel internal constructor(
                             "Leg $session closed: ${e.describe()}"
                         },
                     )
-                }
-                if (remainingTabs.isEmpty()) {
-                    backToWorkspaces()
                 }
             }
 
@@ -559,6 +576,30 @@ class DenViewModel internal constructor(
         }
     }
 
+    fun openInfo() {
+        val current = mutableState.value
+        if (cleared || current.busy || current.page == DenPage.INFO) {
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.INFO) }
+    }
+
+    fun closeInfo() {
+        if (cleared || mutableState.value.page != DenPage.INFO) {
+            return
+        }
+        val returnPage = synchronized(lifecycleLock) {
+            when {
+                session == null -> DenPage.CONNECT
+                currentRoutePath != null && mutableState.value.workspace != null -> DenPage.ATTACHED
+                else -> DenPage.WORKSPACES
+            }
+        }
+        mutableState.update { state ->
+            if (state.page == DenPage.INFO) state.copy(page = returnPage) else state
+        }
+    }
+
     fun closeSettings() {
         if (cleared || mutableState.value.page != DenPage.SETTINGS) {
             return
@@ -617,16 +658,16 @@ class DenViewModel internal constructor(
 
     fun onPasswordChange(value: String) = updateForm(ConnectField.PASSWORD) { it.copy(password = value) }
 
-    fun selectKeyguardKey() {
+    fun selectKeyguardKey(providerPackage: String? = null) {
         val agent = keyguardAgent ?: run {
             mutableState.update {
-                it.copy(connectError = "Keyguard is not available on this device")
+                it.copy(connectError = "No SSH key app is available on this device")
             }
             return
         }
         val store = keyguardKeyStore ?: run {
             mutableState.update {
-                it.copy(connectError = "Keyguard key store is not available")
+                it.copy(connectError = "SSH key store is not available")
             }
             return
         }
@@ -635,19 +676,30 @@ class DenViewModel internal constructor(
         }
         launchOperation {
             try {
-                agent.bind()
+                agent.bind(providerPackage)
                 val (keyId, description) = agent.selectKey()
                 completeKeyguardKeySelection(agent, store, keyId, description)
+            } catch (error: ProviderChoiceRequired) {
+                mutableState.update { it.copy(sshKeyProviders = error.providers) }
             } catch (error: KeyguardUserInteractionRequired) {
                 mutableKeyguardInteraction.emit(error.pendingIntent)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(connectError = "Keyguard key selection failed: ${error.message}")
+                    it.copy(connectError = "SSH key selection failed: ${error.message}")
                 }
             }
         }
+    }
+
+    fun onSshProviderChosen(packageName: String) {
+        mutableState.update { it.copy(sshKeyProviders = emptyList()) }
+        selectKeyguardKey(packageName)
+    }
+
+    fun cancelProviderChoice() {
+        mutableState.update { it.copy(sshKeyProviders = emptyList()) }
     }
 
     fun onKeyguardKeySelected(keyId: String, description: String) {
@@ -663,7 +715,7 @@ class DenViewModel internal constructor(
                 throw error
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(connectError = "Keyguard key selection failed: ${error.message}")
+                    it.copy(connectError = "SSH key selection failed: ${error.message}")
                 }
             }
         }
@@ -677,11 +729,14 @@ class DenViewModel internal constructor(
     ) {
         val sshPublicKey = agent.getSshPublicKey(keyId)
         val parsed = OpenSshPublicKey.parse(sshPublicKey)
+        val provider = agent.boundProvider
         val entry = KeyguardKeyEntry(
             keyId = keyId,
             description = description,
             publicKeyType = parsed.type,
             publicKeyBlob = parsed.encoded,
+            providerPackage = provider?.packageName ?: "",
+            providerLabel = provider?.label ?: "",
         )
         val host = mutableState.value.form.host.trim()
         val port = mutableState.value.form.port.trim().toIntOrNull() ?: 22
@@ -693,6 +748,7 @@ class DenViewModel internal constructor(
                     errors = current.form.errors - ConnectField.KEYGUARD_KEY,
                 ),
                 connectError = null,
+                sshKeyProviders = emptyList(),
             )
         }
     }
@@ -701,19 +757,74 @@ class DenViewModel internal constructor(
         it.copy(keyguardEntry = null)
     }
 
+    fun onKeyguardResultUnreadable(message: String) {
+        mutableState.update {
+            it.copy(connectError = "SSH key selection failed: $message")
+        }
+    }
+
+    fun onLinkTapped(url: String) {
+        if (cleared) {
+            return
+        }
+        openUrl(url)
+    }
+
+    fun onLinkOpenFailed(url: String) {
+        mutableState.update { it.copy(errorText = "No app on this device can open: $url") }
+    }
+
+    private fun openUrl(url: String) {
+        if (!OpenUrlValidator.isValid(url)) {
+            mutableState.update {
+                it.copy(errorText = "Refusing to open an unsupported link")
+            }
+            return
+        }
+        mutableLinkEvents.tryEmit(url)
+    }
+
     fun copyKeyguardPublicKey() {
         val entry = mutableState.value.form.keyguardEntry ?: return
         try {
-            val publicKey = org.connectbot.sshlib.PublicKey(entry.publicKeyType, entry.publicKeyBlob)
-            val openSshFormat = OpenSshPublicKey.format(publicKey)
-            val comment = entry.description.ifEmpty { entry.keyId }
-            clipboardPort.copyText("$openSshFormat $comment")
+            clipboardPort.copyText(keyguardPublicKeyLine(entry))
             mutableState.update { it.copy(clipboardMime = "text/plain", errorText = null) }
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(errorText = "Clipboard copy failed: ${error.describe()}")
             }
         }
+    }
+
+    fun copySshInstallCommand() {
+        val state = mutableState.value
+        val entry = state.form.keyguardEntry ?: return
+        try {
+            val command = SshInstallCommand.build(
+                publicKeyLine = keyguardPublicKeyLine(entry),
+                username = state.form.username.trim(),
+                host = state.form.host.trim(),
+                port = state.form.port.trim(),
+            )
+            clipboardPort.copyText(command)
+            mutableState.update {
+                it.copy(
+                    clipboardMime = "text/plain",
+                    errorText = "Install command copied. Run it on a machine that can reach the host.",
+                )
+            }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Could not build the install command: ${error.describe()}")
+            }
+        }
+    }
+
+    internal fun keyguardPublicKeyLine(entry: KeyguardKeyEntry): String {
+        val publicKey = org.connectbot.sshlib.PublicKey(entry.publicKeyType, entry.publicKeyBlob)
+        val openSshFormat = OpenSshPublicKey.format(publicKey)
+        val comment = entry.description.ifEmpty { entry.keyId }
+        return "$openSshFormat $comment"
     }
 
     fun onHostKeyChange(value: String) = updateForm(ConnectField.HOST_KEY) { it.copy(hostKey = value) }
@@ -827,8 +938,18 @@ class DenViewModel internal constructor(
                         mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
                     } else {
                         try {
-                            current.putClipboard(content.mime, content.data)
-                            mutableState.update { it.copy(errorText = null) }
+                            val path = current.pasteImageFile(content.mime, content.data)
+                            pasteTerminalInput(sessionName, "@$path ")
+                            try {
+                                current.putClipboard(content.mime, content.data)
+                            } catch (_: Exception) {
+                                // Host clipboard is best effort; the file path already works everywhere.
+                            }
+                            mutableState.update {
+                                it.copy(
+                                    errorText = "Image saved on the host: $path - press Enter to attach it.",
+                                )
+                            }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
@@ -1515,6 +1636,65 @@ class DenViewModel internal constructor(
             return
         }
         launchOperation { performDetach(null) }
+    }
+
+    private suspend fun returnToOverviewAfterClose(workspace: String) {
+        val config = retainedConfig
+        // The workspace is gone on the host, so its session is dead by definition:
+        // tear it down silently instead of surfacing the expected detach failure.
+        clearDeadSession()
+        if (config == null) {
+            mutableState.update {
+                it.copy(
+                    page = DenPage.CONNECT,
+                    connectError = "Workspace $workspace was closed. Connect to list workspaces.",
+                )
+            }
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.CONNECT, connectError = null) }
+        performConnect(config)
+    }
+
+    private suspend fun clearDeadSession() {
+        val current = session
+        if (current != null) {
+            try {
+                current.detach()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+            }
+        }
+        synchronized(lifecycleLock) {
+            if (session === current) {
+                session = null
+                activeGeneration = 0L
+            }
+        }
+        currentRoutePath = null
+        buffers.clear()
+        pendingHostKey = null
+        clearTerminals()
+        mutableState.update {
+            it.copy(
+                workspaces = emptyList(),
+                listError = null,
+                workspace = null,
+                attachedCount = 0,
+                tabs = emptyList(),
+                selectedTab = null,
+                statusText = null,
+                notifyText = null,
+                errorText = null,
+                clipboardMime = null,
+                tools = emptyList(),
+                toolsLoaded = false,
+                toolError = null,
+                closeRequestedWorkspace = null,
+                outputText = "",
+            )
+        }
     }
 
     private suspend fun performDetach(

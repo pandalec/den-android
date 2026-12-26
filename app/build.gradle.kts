@@ -15,8 +15,8 @@ android {
         applicationId = "de.pandale.den.android"
         minSdk = 24
         targetSdk = 37
-        versionCode = 11
-        versionName = "0.2.6"
+        versionCode = 16
+        versionName = "0.2.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -28,6 +28,11 @@ android {
     buildFeatures {
         compose = true
         aidl = true
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -54,8 +59,10 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.androidx.compose.material.icons.extended)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
@@ -71,6 +78,11 @@ dependencies {
 afterEvaluate {
     val debugUnitTest = tasks.named<Test>("testDebugUnitTest") {
         exclude("**/*IntegrationTest.class")
+        systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2",
+        )
+        systemProperty("robolectric.dependency.repo.id", "mavenCentralMirror")
     }
 
     tasks.register<Test>("sshIntegrationTest") {
