@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
@@ -27,7 +28,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -59,6 +62,8 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -107,7 +112,12 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = {
-            SnackbarHost(snackbarHostState) { data ->
+            SnackbarHost(
+                snackbarHostState,
+                modifier = Modifier.windowInsetsPadding(
+                    WindowInsets.ime.union(WindowInsets.navigationBars),
+                ),
+            ) { data ->
                 Snackbar(
                     snackbarData = data,
                     containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -127,6 +137,7 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
             DenPage.ATTACHED -> AttachedPage(state, viewModel, pageModifier)
             DenPage.TAB_OVERVIEW -> TabOverviewPage(state, viewModel, pageModifier)
             DenPage.SETTINGS -> SettingsPage(state, viewModel, pageModifier)
+            DenPage.INFO -> InfoPage(viewModel, pageModifier)
         }
     }
 }
@@ -151,6 +162,12 @@ private fun ConnectPage(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = viewModel::openInfo, enabled = !state.busy) {
+                Icon(
+                    imageVector = Icons.Filled.Info,
+                    contentDescription = stringResource(R.string.info_title),
+                )
+            }
             IconButton(onClick = viewModel::openSettings, enabled = !state.busy) {
                 Icon(
                     imageVector = Icons.Filled.Settings,
@@ -264,36 +281,64 @@ private fun ConnectPage(
                 val entry = state.form.keyguardEntry
                 if (entry != null) {
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.description.ifEmpty { entry.keyId },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(entry.publicKeyType)
+                                            if (entry.providerLabel.isNotEmpty()) {
+                                                append(" via ").append(entry.providerLabel)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::clearKeyguardKey,
+                                    enabled = !state.busy,
+                                ) {
+                                    Text(stringResource(R.string.keyguard_change_key))
+                                }
+                            }
+                            SelectionContainer {
                                 Text(
-                                    text = entry.description.ifEmpty { entry.keyId },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
+                                    text = viewModel.keyguardPublicKeyLine(entry),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = entry.publicKeyType,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
                             }
-                            OutlinedButton(
-                                onClick = viewModel::copyKeyguardPublicKey,
-                                enabled = !state.busy,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(stringResource(R.string.keyguard_copy_key))
-                            }
-                            OutlinedButton(
-                                onClick = viewModel::clearKeyguardKey,
-                                enabled = !state.busy,
-                            ) {
-                                Text(stringResource(R.string.keyguard_change_key))
+                                OutlinedButton(
+                                    onClick = viewModel::copyKeyguardPublicKey,
+                                    enabled = !state.busy,
+                                ) {
+                                    Text(stringResource(R.string.keyguard_copy_key))
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::copySshInstallCommand,
+                                    enabled = !state.busy && state.form.host.isNotBlank(),
+                                ) {
+                                    Text(stringResource(R.string.keyguard_copy_install_command))
+                                }
                             }
                         }
                     }
@@ -310,6 +355,9 @@ private fun ConnectPage(
                     FieldErrorText(state.form.errors, ConnectField.KEYGUARD_KEY)
                 }
             }
+        }
+        if (state.sshKeyProviders.isNotEmpty()) {
+            SshProviderChoiceDialog(state, viewModel)
         }
         OutlinedTextField(
             value = state.form.hostKey,
@@ -366,6 +414,107 @@ private fun ConnectPage(
                     }
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun SshProviderChoiceDialog(state: DenUiState, viewModel: DenViewModel) {
+    AlertDialog(
+        onDismissRequest = viewModel::cancelProviderChoice,
+        title = { Text(stringResource(R.string.ssh_provider_choose_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.ssh_provider_choose_body),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                state.sshKeyProviders.forEach { provider ->
+                    OutlinedButton(
+                        onClick = { viewModel.onSshProviderChosen(provider.packageName) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            Text(provider.label)
+                            Text(
+                                text = provider.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = viewModel::cancelProviderChoice) {
+                Text(stringResource(R.string.host_key_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun InfoPage(viewModel: DenViewModel, modifier: Modifier) {
+    val context = LocalContext.current
+    val info = remember(context) { AppInfoProvider.load(context) }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.info_title),
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = viewModel::closeInfo) {
+                Text(stringResource(R.string.settings_back))
+            }
+        }
+        Text(text = stringResource(R.string.info_app_section), style = MaterialTheme.typography.titleMedium)
+        InfoRow(stringResource(R.string.info_app_name), info.appName)
+        InfoRow(stringResource(R.string.info_version), info.versionName)
+        InfoRow(stringResource(R.string.info_version_code), info.versionCode.toString())
+        InfoRow(stringResource(R.string.info_package), info.packageName)
+        InfoRow(
+            stringResource(R.string.info_build_type),
+            if (info.isDebug) stringResource(R.string.info_build_debug) else stringResource(R.string.info_build_release),
+        )
+        HorizontalDivider()
+        Text(text = stringResource(R.string.info_license_section), style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = stringResource(R.string.info_license_app),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = stringResource(R.string.info_license_third_party),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        HorizontalDivider()
+        Text(text = stringResource(R.string.info_links_section), style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(
+            onClick = { viewModel.onLinkTapped("https://github.com/pandalec/den-android") },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.info_repo_link))
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionContainer {
+            Text(text = value, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -466,6 +615,13 @@ private fun SettingsPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                 text = stringResource(R.string.attached_error, state.settingsError),
                 color = MaterialTheme.colorScheme.error,
             )
+        }
+        HorizontalDivider()
+        OutlinedButton(
+            onClick = viewModel::openInfo,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.info_title))
         }
     }
 }
@@ -602,6 +758,12 @@ private fun WorkspacesPage(state: DenUiState, viewModel: DenViewModel, modifier:
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = viewModel::openInfo, enabled = !state.busy) {
+                Icon(
+                    imageVector = Icons.Filled.Info,
+                    contentDescription = stringResource(R.string.info_title),
+                )
+            }
             IconButton(onClick = viewModel::openSettings, enabled = !state.busy) {
                 Icon(
                     imageVector = Icons.Filled.Settings,
@@ -707,6 +869,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         onPasteRequest = {
                             viewModel.pasteTerminalClipboard(state.selectedTab)
                         },
+                        onHyperlinkClick = { url -> viewModel.onLinkTapped(url) },
                     )
                 }
             } else {
@@ -995,6 +1158,14 @@ private fun AttachedMenu(state: DenUiState, viewModel: DenViewModel) {
                 onClick = {
                     expanded = false
                     viewModel.openSettings()
+                },
+                enabled = !state.busy,
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.info_title)) },
+                onClick = {
+                    expanded = false
+                    viewModel.openInfo()
                 },
                 enabled = !state.busy,
             )

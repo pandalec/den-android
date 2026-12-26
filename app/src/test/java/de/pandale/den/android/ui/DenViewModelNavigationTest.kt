@@ -1088,7 +1088,7 @@ class DenViewModelNavigationTest {
     }
 
     @Test
-    fun androidImagePasteSendsBase64OverSshStdin() = runBlocking {
+    fun androidImagePasteWritesFileOnHostAndTypesPath() = runBlocking {
         val transport = NavTransport()
         val terminalFactory = NavTerminalFactory()
         val clipboard = NavClipboard(
@@ -1108,13 +1108,71 @@ class DenViewModelNavigationTest {
 
             target.pasteTerminalClipboard(session)
 
-            awaitUntil(target) { !it.busy && transport.stdinCommands.isNotEmpty() }
-            assertEquals(listOf(DenCommand.clipboard("image/png")), transport.stdinCommands)
-            assertTrue(transport.stdinPayloads.single().contentEquals("aGVsbG8=".encodeToByteArray()))
-            assertTrue(terminalFactory.pastes.isEmpty())
+            awaitUntil(target) {
+                it.errorText?.startsWith("Image saved on the host:") == true
+            }
+            val paste = terminalFactory.pastes.single()
+            assertTrue(paste.second.startsWith("@/tmp/den-paste-"))
+            assertTrue(paste.second.endsWith(".png "))
+            val path = paste.second.removePrefix("@").trim()
+            assertEquals(DenCommand.pasteImageFile(path), transport.stdinCommands.first())
+            assertTrue(transport.stdinPayloads.first().contentEquals("hello".encodeToByteArray()))
+            assertFalse(transport.stdinPayloads.first().contentEquals("aGVsbG8=".encodeToByteArray()))
+            assertEquals(DenCommand.clipboard("image/png"), transport.stdinCommands[1])
+            assertEquals(
+                "Image saved on the host: $path - press Enter to attach it.",
+                target.state.value.errorText,
+            )
         } finally {
             viewModelStore.clear()
         }
+    }
+
+    @Test
+    fun workspaceCloseFromInsideReturnsToOverview() = runBlocking {
+        val created = mutableListOf<NavTransport>()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            NavTransport(),
+            transportFactory = { NavTransport().also { created += it } },
+        )
+        try {
+            attachWorkspace(target)
+            assertEquals(1, created.size)
+            val bridge = created.first().bridges.single()
+            withContext(Dispatchers.IO) {
+                RouteBridgeCodec.writeMagic(bridge.hostWrites)
+                assertTrue(RouteBridgeCodec.readMagic(bridge.hostReads))
+                RouteBridgeCodec.writeFrame(bridge.hostWrites, Frame.open(55L))
+                val line = """{"op":"close","workspace":"$WORKSPACE"}""" + "\n"
+                RouteBridgeCodec.writeFrame(
+                    bridge.hostWrites,
+                    Frame.data(55L, line.encodeToByteArray()),
+                )
+            }
+
+            val state = awaitUntil(target) {
+                it.page == DenPage.WORKSPACES && !it.busy
+            }
+
+            assertEquals(2, created.size)
+            assertTrue(state.workspaces.isNotEmpty())
+            assertNull(state.selectedTab)
+            assertNull(state.connectError)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun infoPageOpensAndClosesBackToConnect() = runBlocking {
+        val target = DenViewModel()
+        assertEquals(DenPage.CONNECT, target.state.value.page)
+        target.openInfo()
+        assertEquals(DenPage.INFO, target.state.value.page)
+        target.closeInfo()
+        assertEquals(DenPage.CONNECT, target.state.value.page)
     }
 
     private fun viewModel(

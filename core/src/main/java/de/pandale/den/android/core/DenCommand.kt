@@ -12,7 +12,20 @@ object DenCommand {
 
     fun tools(): String = ShellQuote.command(listOf("den", "tools", "--json"))
 
-    fun hostname(): String = ShellQuote.command(listOf("sh", "-c", "hostname"))
+    fun hostname(): String = ShellQuote.command(
+        listOf(
+            "sh",
+            "-c",
+            "cat /proc/sys/kernel/hostname 2>/dev/null || uname -n 2>/dev/null || hostname 2>/dev/null",
+        ),
+    )
+
+    fun pasteImageFile(path: String): String {
+        require(path.startsWith('/')) { "Paste file path must be absolute" }
+        return ShellQuote.command(
+            listOf("sh", "-c", "umask 077; cat > \"$1\"", "den-paste", path),
+        )
+    }
 
     fun toolTab(tool: String, directory: String, workspace: String, fromSession: String): String {
         require(tool.isNotBlank() && tool.none { it.isISOControl() }) { "Invalid tool name" }

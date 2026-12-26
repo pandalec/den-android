@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.openintents.ssh.authentication.ISshAuthenticationService
+import org.openintents.ssh.authentication.SshAuthenticationApiError
 
 private const val SERVICE_INTENT = "org.openintents.ssh.authentication.ISshAuthenticationService"
 private const val EXTRA_API_VERSION = "api_version"
@@ -47,10 +48,69 @@ class KeyguardUserInteractionRequired(
     val pendingIntent: android.app.PendingIntent,
 ) : Exception("User interaction required")
 
-class KeyguardAgent(private val context: Context) {
+data class SshKeyProvider(
+    val packageName: String,
+    val serviceName: String,
+    val label: String,
+)
+
+fun interface SshProviderResolver {
+    fun resolve(): List<SshKeyProvider>
+}
+
+class AndroidSshProviderResolver(private val context: Context) : SshProviderResolver {
+    override fun resolve(): List<SshKeyProvider> {
+        val pm = context.packageManager
+        return pm.queryIntentServices(Intent(SERVICE_INTENT), 0).map { info ->
+            val appInfo = info.serviceInfo.applicationInfo
+            val label = pm.getApplicationLabel(appInfo).toString()
+            SshKeyProvider(
+                packageName = info.serviceInfo.packageName,
+                serviceName = info.serviceInfo.name,
+                label = label.ifEmpty { info.serviceInfo.packageName },
+            )
+        }.distinctBy { it.packageName }
+    }
+}
+
+sealed interface ProviderResolution {
+    data class Use(val provider: SshKeyProvider) : ProviderResolution
+    data class Choose(val providers: List<SshKeyProvider>) : ProviderResolution
+    data object None : ProviderResolution
+}
+
+class ProviderChoiceRequired(val providers: List<SshKeyProvider>) :
+    Exception("Multiple SSH key apps found; one must be chosen")
+
+internal fun resolveProvider(
+    providers: List<SshKeyProvider>,
+    requestedPackage: String?,
+): ProviderResolution {
+    if (providers.isEmpty()) {
+        return ProviderResolution.None
+    }
+    if (!requestedPackage.isNullOrEmpty()) {
+        providers.firstOrNull { it.packageName == requestedPackage }?.let {
+            return ProviderResolution.Use(it)
+        }
+    }
+    return if (providers.size == 1) {
+        ProviderResolution.Use(providers[0])
+    } else {
+        ProviderResolution.Choose(providers)
+    }
+}
+
+class KeyguardAgent(
+    private val context: Context,
+    private val resolver: SshProviderResolver = AndroidSshProviderResolver(context),
+) {
     private var service: ISshAuthenticationService? = null
     private val connectionDeferred = CompletableDeferred<Unit>()
     private var bound = false
+
+    var boundProvider: SshKeyProvider? = null
+        private set
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -64,25 +124,32 @@ class KeyguardAgent(private val context: Context) {
     }
 
     fun isAvailable(): Boolean {
-        val intent = Intent(SERVICE_INTENT)
-        val activities = context.packageManager.queryIntentServices(intent, 0)
-        return activities.isNotEmpty()
+        return resolver.resolve().isNotEmpty()
     }
 
-    suspend fun bind() = withContext(Dispatchers.Main) {
-        if (bound) return@withContext
-        val intent = Intent(SERVICE_INTENT)
-        val resolved = context.packageManager.queryIntentServices(intent, 0)
-        if (resolved.isEmpty()) {
-            throw KeyguardException("No SSH key vault app found. Install Keyguard (Bitwarden client) from Google Play.")
+    fun listProviders(): List<SshKeyProvider> = resolver.resolve()
+
+    suspend fun bind(requestedPackage: String? = null) {
+        if (bound) return
+        when (val resolution = resolveProvider(resolver.resolve(), requestedPackage)) {
+            is ProviderResolution.None ->
+                throw KeyguardException(
+                    "No SSH key app found. Install Keyguard (Bitwarden client) or OpenKeychain.",
+                )
+            is ProviderResolution.Choose -> throw ProviderChoiceRequired(resolution.providers)
+            is ProviderResolution.Use -> bindTo(resolution.provider)
         }
-        val serviceInfo = resolved.first()
-        intent.setClassName(serviceInfo.serviceInfo.packageName, serviceInfo.serviceInfo.name)
+    }
+
+    private suspend fun bindTo(provider: SshKeyProvider) = withContext(Dispatchers.Main) {
+        val intent = Intent(SERVICE_INTENT)
+        intent.setClassName(provider.packageName, provider.serviceName)
         val success = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         if (!success) {
-            throw KeyguardException("Could not bind to SSH authentication service")
+            throw KeyguardException("Could not bind to ${provider.label}")
         }
         bound = true
+        boundProvider = provider
         connectionDeferred.await()
     }
 
@@ -91,6 +158,7 @@ class KeyguardAgent(private val context: Context) {
             context.unbindService(serviceConnection)
             bound = false
             service = null
+            boundProvider = null
         }
     }
 
@@ -102,7 +170,7 @@ class KeyguardAgent(private val context: Context) {
         result
     }
 
-    private fun checkResult(result: Intent) {
+    internal fun checkResult(result: Intent) {
         when (result.getIntExtra(EXTRA_RESULT_CODE, RESULT_CODE_ERROR)) {
             RESULT_CODE_SUCCESS -> return
             RESULT_CODE_USER_INTERACTION_REQUIRED -> {
@@ -115,15 +183,26 @@ class KeyguardAgent(private val context: Context) {
                 throw KeyguardUserInteractionRequired(pendingIntent)
             }
             else -> {
-                val error = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    result.getParcelableExtra(EXTRA_ERROR, android.os.Parcelable::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    result.getParcelableExtra(EXTRA_ERROR)
-                }
-                val message = error?.toString() ?: "Unknown error"
-                throw KeyguardException("Keyguard error: $message")
+                throw KeyguardException("Keyguard error: ${readErrorMessage(result)}")
             }
+        }
+    }
+
+    internal fun readErrorMessage(result: Intent): String {
+        val code = result.getIntExtra(EXTRA_RESULT_CODE, RESULT_CODE_ERROR)
+        val error = try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                result.getParcelableExtra(EXTRA_ERROR, SshAuthenticationApiError::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.getParcelableExtra(EXTRA_ERROR) as? SshAuthenticationApiError
+            }
+        } catch (_: RuntimeException) {
+            null
+        }
+        return when (error) {
+            null -> "error result $code without a readable reason"
+            else -> "${error.message ?: "no message"} (code ${error.error})"
         }
     }
 

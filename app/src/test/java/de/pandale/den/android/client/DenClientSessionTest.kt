@@ -298,6 +298,7 @@ private class RecordingListener : DenClientSessionListener {
     val statuses = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
     val notifications = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
     val clipboards = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+    val openedUrls = Collections.synchronizedList(mutableListOf<String>())
     val closeRequests = Collections.synchronizedList(mutableListOf<String>())
     val routeClosed = Collections.synchronizedList(mutableListOf<Pair<ViewerRoute, Throwable?>>())
     val routeClosedEvents = Channel<Pair<ViewerRoute, Throwable?>>(Channel.UNLIMITED)
@@ -339,6 +340,10 @@ private class RecordingListener : DenClientSessionListener {
 
     override fun onClipboard(mime: String, data: String) {
         clipboards += mime to data
+    }
+
+    override fun onOpenUrl(url: String) {
+        openedUrls += url
     }
 
     override fun onCloseRequested(workspace: String) {
@@ -746,6 +751,31 @@ class DenClientSessionTest {
         expectIllegalState { session.putClipboard("image/png", data) }
     }
 
+    @Test
+    fun pasteImageFileWritesRawBytesToHostAndReturnsPath() = runSessionTest {
+        val transport = FakeTransport()
+        val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+        val data = "aGVsbG8="
+
+        expectIllegalState { session.pasteImageFile("image/png", data) }
+        session.takeover(WORKSPACE, session.createRoute())
+        val path = session.pasteImageFile("image/png", data)
+
+        assertTrue(path.startsWith("/tmp/den-paste-"))
+        assertTrue(path.endsWith(".png"))
+        assertEquals(listOf(DenCommand.pasteImageFile(path)), transport.stdinCommands)
+        assertTrue(transport.stdinPayloads.single().contentEquals("hello".encodeToByteArray()))
+        assertFalse(transport.stdinCommands.single().contains(data))
+
+        val jpegPath = session.pasteImageFile("image/jpeg", data)
+        assertTrue(jpegPath.endsWith(".jpg"))
+        val otherPath = session.pasteImageFile("image/x-weird", data)
+        assertTrue(otherPath.endsWith(".img"))
+
+        session.detach()
+        expectIllegalState { session.pasteImageFile("image/png", data) }
+    }
+
     @Test(timeout = 20_000)
     fun toolOpenAllowsEnsureTabBeforeCommandReturns() = runSessionTest {
         val transport = FakeTransport()
@@ -878,6 +908,26 @@ class DenClientSessionTest {
         assertEquals(1, listener.statuses.size)
         assertEquals(1, listener.notifications.size)
         assertEquals(1, listener.clipboards.size)
+    }
+
+    @Test
+    fun openUrlRequestEmitsCallbackAndRejectsInvalidUrls() = runBlocking {
+        val transport = FakeTransport()
+        val controller = attachedController(transport)
+        val listener = RecordingListener()
+        val handler = ClientRequestHandler({ true }, controller, listener)
+
+        val ok = handler.handle(
+            requestJson("""{"op":"open-url","url":"https://github.com/pandalec/den"}"""),
+        )
+        assertEquals("open-url", ok.objectField("ok").stringField("op"))
+        assertEquals(listOf("https://github.com/pandalec/den"), listener.openedUrls)
+
+        val bad = handler.handle(
+            requestJson("""{"op":"open-url","url":"javascript:alert(1)"}"""),
+        )
+        assertEquals(ERROR_INVALID_ARGUMENT, bad.objectField("err").stringField("code"))
+        assertEquals(1, listener.openedUrls.size)
     }
 
     @Test
