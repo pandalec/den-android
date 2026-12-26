@@ -1001,31 +1001,86 @@ class DenViewModel internal constructor(
                     if (current == null) {
                         mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
                     } else {
-                        try {
-                            val path = current.pasteImageFile(content.mime, content.data)
-                            pasteTerminalInput(sessionName, "@$path ")
-                            try {
-                                current.putClipboard(content.mime, content.data)
-                            } catch (_: Exception) {
-                                // Host clipboard is best effort; the file path already works everywhere.
-                            }
-                            mutableState.update {
-                                it.copy(
-                                    errorText = "Image saved on the host: $path - press Enter to attach it.",
-                                )
-                            }
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            mutableState.update {
-                                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
-                            }
-                        }
+                        pasteImageFileToTerminal(sessionName, current, content)
                     }
                 }
                 null -> Unit
             }
         }
+    }
+
+    private suspend fun pasteImageFileToTerminal(
+        sessionName: String,
+        current: DenClientSession,
+        content: ClipboardContent.Image,
+    ) {
+        try {
+            val path = current.pasteImageFile(content.mime, content.data)
+            pasteTerminalInput(sessionName, "@$path ")
+            try {
+                current.putClipboard(content.mime, content.data)
+            } catch (_: Exception) {
+                // Host clipboard is best effort; the file path already works everywhere.
+            }
+            mutableState.update {
+                it.copy(
+                    errorText = "Image saved on the host: $path - press Enter to attach it.",
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
+            }
+        }
+    }
+
+    fun onInterceptCtrlV(sessionName: String?, keyDown: Boolean): Boolean {
+        if (sessionName == null || !clipboardPort.hasImage()) {
+            return false
+        }
+        if (keyDown) {
+            launchOperation { pasteImageOnCtrlV(sessionName) }
+        }
+        return true
+    }
+
+    private suspend fun pasteImageOnCtrlV(sessionName: String) {
+        if (cleared || mutableState.value.page != DenPage.ATTACHED ||
+            mutableState.value.selectedTab != sessionName
+        ) {
+            return
+        }
+        val content = try {
+            clipboardPort.read()
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Clipboard paste failed: ${error.describe()}")
+            }
+            return
+        }
+        if (content !is ClipboardContent.Image) {
+            forwardCtrlV(sessionName)
+            return
+        }
+        val current = session
+        if (current == null) {
+            mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
+            return
+        }
+        try {
+            current.putClipboard(content.mime, content.data)
+            forwardCtrlV(sessionName)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            pasteImageFileToTerminal(sessionName, current, content)
+        }
+    }
+
+    private fun forwardCtrlV(sessionName: String) {
+        terminals.dispatchCharacter(sessionName, MOD_CTRL, 'v'.code)
     }
 
     fun connect() {

@@ -12,6 +12,7 @@ import java.io.File
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -80,5 +81,15 @@ class DenClipboardAcceptanceTest {
         assertArrayEquals(bytes, decoded)
         assertEquals(ClipboardContent.Image("image/png", encoded), port.read())
         assertTrue(File(context.cacheDir, "clipboard").listFiles()?.isNotEmpty() == true)
+    }
+
+    @Test
+    fun hasImageReflectsClipboardContentWithoutReadingBytes() {
+        port.copyText("plain text")
+        assertFalse(port.hasImage())
+
+        val encoded = Base64.encodeToString(byteArrayOf(0x89.toByte(), 0x50), Base64.NO_WRAP)
+        port.copyImage("image/png", encoded)
+        assertTrue(port.hasImage())
     }
 }

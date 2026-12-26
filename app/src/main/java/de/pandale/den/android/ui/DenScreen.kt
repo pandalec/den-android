@@ -76,6 +76,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -872,6 +877,18 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         },
                         onPasteRequest = {
                             viewModel.pasteTerminalClipboard(state.selectedTab)
+                        },
+                        onInterceptKey = { event ->
+                            if (event.key == Key.V && event.isCtrlPressed &&
+                                (event.type == KeyEventType.KeyDown || event.type == KeyEventType.KeyUp)
+                            ) {
+                                viewModel.onInterceptCtrlV(
+                                    state.selectedTab,
+                                    event.type == KeyEventType.KeyDown,
+                                )
+                            } else {
+                                false
+                            }
                         },
                         onHyperlinkClick = { url -> viewModel.onLinkTapped(url) },
                     )

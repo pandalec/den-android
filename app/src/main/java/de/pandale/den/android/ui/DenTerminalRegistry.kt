@@ -9,6 +9,7 @@ interface DenTerminal {
     val emulator: TerminalEmulator?
     fun writeInput(data: ByteArray)
     fun pasteText(text: String)
+    fun dispatchCharacter(modifierMask: Int, codePoint: Int)
     fun close()
 }
 
@@ -30,6 +31,10 @@ private class TermlibTerminal(
 
     override fun pasteText(text: String) {
         emulator.pasteText(text)
+    }
+
+    override fun dispatchCharacter(modifierMask: Int, codePoint: Int) {
+        emulator.dispatchCharacter(modifierMask, codePoint)
     }
 
     override fun close() {
@@ -116,6 +121,13 @@ class DenTerminalRegistry(
     fun paste(session: String, text: String): Boolean {
         val terminal = entries[session]?.terminal ?: return false
         terminal.pasteText(text)
+        return true
+    }
+
+    @Synchronized
+    fun dispatchCharacter(session: String, modifierMask: Int, codePoint: Int): Boolean {
+        val terminal = entries[session]?.terminal ?: return false
+        terminal.dispatchCharacter(modifierMask, codePoint)
         return true
     }
 

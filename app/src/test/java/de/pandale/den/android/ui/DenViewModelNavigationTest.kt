@@ -125,6 +125,7 @@ private class NavTransport : RouteBridgeTransport, StdinWorkspaceTransport {
     var failDetachViewer = false
     var failList = false
     var failRoute = false
+    var failClipboardBridge = false
     var modeHistory: ByteArray = byteArrayOf()
     var eagerOutput: ByteArray? = null
     var routeStarted: CompletableDeferred<Unit>? = null
@@ -155,6 +156,9 @@ private class NavTransport : RouteBridgeTransport, StdinWorkspaceTransport {
     override suspend fun exec(command: String, stdin: ByteArray): CommandResult {
         stdinCommands += command
         stdinPayloads += stdin.copyOf()
+        if (failClipboardBridge && command.startsWith("'den' 'clipboard'")) {
+            throw IllegalStateException("clipboard bridge failure")
+        }
         return exec(command)
     }
 
@@ -193,6 +197,7 @@ private class NavTerminalFactory : DenTerminalFactory {
     val keyboardInputs = Collections.synchronizedMap(mutableMapOf<String, (ByteArray) -> Unit>())
     val clipboardCopies = Collections.synchronizedMap(mutableMapOf<String, (String) -> Unit>())
     val pastes = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+    val characterDispatches = Collections.synchronizedList(mutableListOf<Pair<String, Pair<Int, Int>>>())
 
     override fun create(
         session: String,
@@ -210,6 +215,9 @@ private class NavTerminalFactory : DenTerminalFactory {
             override fun pasteText(text: String) {
                 pastes += session to text
             }
+            override fun dispatchCharacter(modifierMask: Int, codePoint: Int) {
+                characterDispatches += session to (modifierMask to codePoint)
+            }
             override fun close() = Unit
         }
     }
@@ -222,6 +230,8 @@ private class NavClipboard(
     val imageCopies = mutableListOf<Pair<String, String>>()
 
     override fun read(): ClipboardContent? = content
+
+    override fun hasImage(): Boolean = content is ClipboardContent.Image
 
     override fun copyText(text: String) {
         textCopies += text
@@ -1156,6 +1166,142 @@ class DenViewModelNavigationTest {
             val path = paste.second.removePrefix("@").trim()
             assertEquals(DenCommand.pasteImageFile(path), transport.stdinCommands.first())
             assertTrue(transport.stdinPayloads.first().contentEquals("hello".encodeToByteArray()))
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun ctrlVWithImageBridgesToHostClipboardAndForwardsKey() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = NavClipboard(
+            content = ClipboardContent.Image("image/png", "aGVsbG8="),
+        )
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+
+            assertTrue(target.onInterceptCtrlV(session, keyDown = true))
+            assertTrue(target.onInterceptCtrlV(session, keyDown = false))
+
+            awaitUntil(target) { !it.busy && terminalFactory.characterDispatches.isNotEmpty() }
+            assertEquals(listOf(DenCommand.clipboard("image/png")), transport.stdinCommands)
+            assertEquals(
+                listOf(session to (MOD_CTRL to 'v'.code)),
+                terminalFactory.characterDispatches,
+            )
+            assertTrue(terminalFactory.pastes.isEmpty())
+            assertNull(target.state.value.errorText)
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun ctrlVWithImageFallsBackToFilePathWhenHostClipboardRejects() = runBlocking {
+        val transport = NavTransport()
+        transport.failClipboardBridge = true
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = NavClipboard(
+            content = ClipboardContent.Image("image/png", "aGVsbG8="),
+        )
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+
+            assertTrue(target.onInterceptCtrlV(session, keyDown = true))
+
+            awaitUntil(target) {
+                it.errorText?.startsWith("Image saved on the host:") == true
+            }
+            val paste = terminalFactory.pastes.single()
+            assertTrue(paste.second.startsWith("@/tmp/den-paste-"))
+            val path = paste.second.removePrefix("@").trim()
+            assertEquals(DenCommand.clipboard("image/png"), transport.stdinCommands.first())
+            assertEquals(DenCommand.pasteImageFile(path), transport.stdinCommands[1])
+            assertTrue(transport.stdinPayloads[1].contentEquals("hello".encodeToByteArray()))
+            assertTrue(terminalFactory.characterDispatches.isEmpty())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun ctrlVWithoutClipboardImageIsNotIntercepted() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = NavClipboard(content = ClipboardContent.Text("hello"))
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+
+            assertFalse(target.onInterceptCtrlV(session, keyDown = true))
+            assertFalse(target.onInterceptCtrlV(session, keyDown = false))
+            assertFalse(target.onInterceptCtrlV(null, keyDown = true))
+            assertTrue(transport.stdinCommands.isEmpty())
+            assertTrue(terminalFactory.pastes.isEmpty())
+            assertTrue(terminalFactory.characterDispatches.isEmpty())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun ctrlVForwardsKeyWhenClipboardReadTurnsOutNotAnImage() = runBlocking {
+        val transport = NavTransport()
+        val terminalFactory = NavTerminalFactory()
+        val clipboard = object : ClipboardPort {
+            override fun read(): ClipboardContent? = ClipboardContent.Text("hello")
+            override fun hasImage(): Boolean = true
+            override fun copyText(text: String) = Unit
+            override fun copyImage(mime: String, data: String) = Unit
+        }
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(
+            viewModelStore,
+            transport,
+            clipboardPort = clipboard,
+            terminalFactory = terminalFactory,
+        )
+        try {
+            attachWorkspace(target)
+            val session = target.state.value.selectedTab
+            requireNotNull(session)
+
+            assertTrue(target.onInterceptCtrlV(session, keyDown = true))
+
+            awaitUntil(target) { !it.busy && terminalFactory.characterDispatches.isNotEmpty() }
+            assertEquals(
+                listOf(session to (MOD_CTRL to 'v'.code)),
+                terminalFactory.characterDispatches,
+            )
+            assertTrue(transport.stdinCommands.isEmpty())
+            assertTrue(terminalFactory.pastes.isEmpty())
         } finally {
             viewModelStore.clear()
         }

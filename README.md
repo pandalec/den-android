@@ -39,6 +39,14 @@ Besides ESC, TAB, arrows, and modifiers it offers:
   a file on the host and their path is typed as `@/tmp/den-paste-...`; press
   Enter in vibe to attach the image
 
+With an image in the Android clipboard, ctrl-v (HeliBoard: CTRL then v) first
+pushes the image to the host clipboard and then forwards the keystroke, so
+vibe attaches the image directly. When the host clipboard bridge is
+unavailable (no Wayland or wl-clipboard on the host, or `remote.clipboard`
+off in den.toml), ctrl-v falls back to the PASTE behavior: the image is
+written to a file and its `@/tmp/den-paste-...` path is typed. With no image
+in the clipboard, ctrl-v passes through to the terminal unchanged.
+
 Long-press and drag on the terminal also selects text. Connecting with a key
 to a new host shows the host key fingerprint for acceptance (trust on first
 use).

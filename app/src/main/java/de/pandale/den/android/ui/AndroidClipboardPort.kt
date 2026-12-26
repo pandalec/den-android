@@ -38,6 +38,25 @@ class AndroidClipboardPort(context: Context) : ClipboardPort {
         return if (text.isNullOrEmpty()) null else ClipboardContent.Text(text)
     }
 
+    override fun hasImage(): Boolean {
+        val clip = clipboard.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            return false
+        }
+        val description = clip.description
+        if (description != null) {
+            for (index in 0 until description.mimeTypeCount) {
+                val mime = description.getMimeType(index)
+                if (mime != null && ClientRequestParser.isImageType(mime)) {
+                    return true
+                }
+            }
+        }
+        val uri = clip.getItemAt(0).uri ?: return false
+        val mime = context.contentResolver.getType(uri) ?: return false
+        return ClientRequestParser.isImageType(mime)
+    }
+
     override fun copyText(text: String) {
         clipboard.setPrimaryClip(ClipData.newPlainText("Den text", text))
     }
