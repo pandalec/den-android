@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -121,6 +123,19 @@ fun DenScreen(viewModel: DenViewModel, onConnect: () -> Unit = viewModel::connec
             viewModel.dismissError()
         }
     }
+    val connectErrorMessage = state.connectError?.let {
+        stringResource(R.string.attached_error, it)
+    }
+    LaunchedEffect(connectErrorMessage) {
+        if (connectErrorMessage != null) {
+            snackbarHostState.showSnackbar(
+                message = connectErrorMessage,
+                actionLabel = dismissLabel,
+                withDismissAction = true,
+            )
+            viewModel.dismissConnectError()
+        }
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -205,6 +220,7 @@ private fun ConnectPage(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .padding(16.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -249,12 +265,6 @@ private fun ConnectPage(
         )
         if (state.closeRequestedWorkspace != null) {
             Text(text = stringResource(R.string.close_requested_notice, state.closeRequestedWorkspace))
-        }
-        if (state.connectError != null) {
-            Text(
-                text = stringResource(R.string.attached_error, state.connectError),
-                color = MaterialTheme.colorScheme.error,
-            )
         }
         OutlinedTextField(
             value = state.form.host,
@@ -434,6 +444,7 @@ private fun ConnectPage(
         if (state.busy) {
             Text(stringResource(R.string.busy))
         }
+        Spacer(modifier = Modifier.height(16.dp))
         val prompt = state.hostKeyPrompt
         if (prompt != null) {
             AlertDialog(
