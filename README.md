@@ -43,6 +43,36 @@ Long-press and drag on the terminal also selects text. Connecting with a key
 to a new host shows the host key fingerprint for acceptance (trust on first
 use).
 
+### HeliBoard toolbar
+
+HeliBoard can fill its empty suggestion bar with terminal keys. This works in
+any app, not just den-android.
+
+1. HeliBoard Settings -> Toolbar -> set the mode to "Toolbar keys"
+2. Enable the buttons you want. Arrows, page up/down, home/end (full left and
+   right), and ctrl+arrows (word left and right) need no setup.
+3. For ESC, TAB, and modifiers: Settings -> Toolbar -> "Customize toolbar key
+   codes", pick a button, and enter its code. Use these negative internal
+   codes; a positive number would type a character instead:
+
+   | Key | Code |
+   | --- | --- |
+   | ESC | -10017 |
+   | TAB | -10014 |
+   | CTRL (sticky) | -1 |
+   | CTRL left/right | -10044 / -10045 |
+   | ALT | -3 |
+   | SHIFT | -11 |
+   | Insert | -10018 |
+   | F1-F12 | -10028 to -10039 |
+
+   If the number keyboard has no minus key, copy the code and paste it into
+   the field.
+
+CTRL is a sticky one-shot modifier: tap CTRL, then a letter (CTRL then c
+sends ctrl+c). Tap CTRL again to turn it off. A customized button keeps its
+original icon. A different code can be set for long-press.
+
 ## Requirements
 
 - Android 8.0 or newer
