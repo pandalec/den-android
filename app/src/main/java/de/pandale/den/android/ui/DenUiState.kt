@@ -8,6 +8,7 @@ enum class DenPage {
     ATTACHED,
     TAB_OVERVIEW,
     SETTINGS,
+    INFO,
 }
 
 data class WorkspaceRowState(

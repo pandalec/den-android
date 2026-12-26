@@ -322,7 +322,7 @@ class DenViewModel internal constructor(
                     operationMutex.withLock {
                         mutableState.update { it.copy(busy = true) }
                         try {
-                            performDetach(workspace)
+                            returnToOverviewAfterClose(workspace)
                         } finally {
                             mutableState.update { it.copy(busy = false) }
                         }
@@ -573,6 +573,30 @@ class DenViewModel internal constructor(
                     settingsError = failure?.let { error -> "Could not update auto reconnect: $error" },
                 )
             }
+        }
+    }
+
+    fun openInfo() {
+        val current = mutableState.value
+        if (cleared || current.busy || current.page == DenPage.INFO) {
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.INFO) }
+    }
+
+    fun closeInfo() {
+        if (cleared || mutableState.value.page != DenPage.INFO) {
+            return
+        }
+        val returnPage = synchronized(lifecycleLock) {
+            when {
+                session == null -> DenPage.CONNECT
+                currentRoutePath != null && mutableState.value.workspace != null -> DenPage.ATTACHED
+                else -> DenPage.WORKSPACES
+            }
+        }
+        mutableState.update { state ->
+            if (state.page == DenPage.INFO) state.copy(page = returnPage) else state
         }
     }
 
@@ -914,10 +938,16 @@ class DenViewModel internal constructor(
                         mutableState.update { it.copy(errorText = "Terminal leg is not ready: $sessionName") }
                     } else {
                         try {
-                            current.putClipboard(content.mime, content.data)
+                            val path = current.pasteImageFile(content.mime, content.data)
+                            pasteTerminalInput(sessionName, "@$path ")
+                            try {
+                                current.putClipboard(content.mime, content.data)
+                            } catch (_: Exception) {
+                                // Host clipboard is best effort; the file path already works everywhere.
+                            }
                             mutableState.update {
                                 it.copy(
-                                    errorText = "Image is on the host clipboard. Paste it in the app there with Ctrl+V.",
+                                    errorText = "Image saved on the host: $path - press Enter to attach it.",
                                 )
                             }
                         } catch (error: CancellationException) {
@@ -1606,6 +1636,65 @@ class DenViewModel internal constructor(
             return
         }
         launchOperation { performDetach(null) }
+    }
+
+    private suspend fun returnToOverviewAfterClose(workspace: String) {
+        val config = retainedConfig
+        // The workspace is gone on the host, so its session is dead by definition:
+        // tear it down silently instead of surfacing the expected detach failure.
+        clearDeadSession()
+        if (config == null) {
+            mutableState.update {
+                it.copy(
+                    page = DenPage.CONNECT,
+                    connectError = "Workspace $workspace was closed. Connect to list workspaces.",
+                )
+            }
+            return
+        }
+        mutableState.update { it.copy(page = DenPage.CONNECT, connectError = null) }
+        performConnect(config)
+    }
+
+    private suspend fun clearDeadSession() {
+        val current = session
+        if (current != null) {
+            try {
+                current.detach()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+            }
+        }
+        synchronized(lifecycleLock) {
+            if (session === current) {
+                session = null
+                activeGeneration = 0L
+            }
+        }
+        currentRoutePath = null
+        buffers.clear()
+        pendingHostKey = null
+        clearTerminals()
+        mutableState.update {
+            it.copy(
+                workspaces = emptyList(),
+                listError = null,
+                workspace = null,
+                attachedCount = 0,
+                tabs = emptyList(),
+                selectedTab = null,
+                statusText = null,
+                notifyText = null,
+                errorText = null,
+                clipboardMime = null,
+                tools = emptyList(),
+                toolsLoaded = false,
+                toolError = null,
+                closeRequestedWorkspace = null,
+                outputText = "",
+            )
+        }
     }
 
     private suspend fun performDetach(

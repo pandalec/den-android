@@ -570,6 +570,26 @@ class DenClientSession internal constructor(
         }
     }
 
+    suspend fun pasteImageFile(mime: String, data: String): String {
+        return withLock {
+            checkOpen()
+            check(controller.state() != null) { "no workspace attached" }
+            val bytes = ClientRequestParser.decodeImageData(data)
+            val source = transport as? StdinWorkspaceTransport
+                ?: throw IllegalStateException("SSH transport does not support file input")
+            val extension = when (mime.substringAfter('/', "")) {
+                "png" -> "png"
+                "jpeg" -> "jpg"
+                "gif" -> "gif"
+                "webp" -> "webp"
+                else -> "img"
+            }
+            val path = "/tmp/den-paste-${java.util.UUID.randomUUID()}.$extension"
+            source.exec(DenCommand.pasteImageFile(path), bytes).requireSuccess()
+            path
+        }
+    }
+
     suspend fun resize(
         widthChars: Int,
         heightRows: Int,
