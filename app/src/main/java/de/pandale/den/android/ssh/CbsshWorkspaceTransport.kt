@@ -88,10 +88,10 @@ class CbsshWorkspaceTransport private constructor(
                 val authResult = when {
                     config.keyguardEntry != null -> {
                         if (keyguardAgent == null) {
-                            throw SshTransportException("Keyguard agent not available")
+                            throw SshTransportException("SSH key agent not available")
                         }
                         authMethod = "keyguard"
-                        keyguardAgent.bind()
+                        keyguardAgent.bind(config.keyguardEntry.providerPackage.takeIf { it.isNotEmpty() })
                         val handler = KeyguardAuthHandler(keyguardAgent, config.keyguardEntry)
                         client.authenticate(config.username, handler)
                     }

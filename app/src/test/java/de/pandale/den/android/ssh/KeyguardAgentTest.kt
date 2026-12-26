@@ -105,4 +105,58 @@ class KeyguardAgentTest {
         val message = agent.readErrorMessage(intent)
         assertTrue(message.contains("error result 0"))
     }
+
+    @Test
+    fun bindWithoutProvidersFailsWithInstallHint() = kotlinx.coroutines.runBlocking {
+        val noProviders = KeyguardAgent(context) { emptyList() }
+        try {
+            noProviders.bind()
+            fail("expected KeyguardException")
+        } catch (error: KeyguardException) {
+            assertTrue(error.message!!.contains("No SSH key app found"))
+            assertTrue(error.message!!.contains("OpenKeychain"))
+        }
+    }
+
+    @Test
+    fun bindWithSeveralProvidersRequiresAChoice() = kotlinx.coroutines.runBlocking {
+        val providers = listOf(
+            SshKeyProvider("org.sufficientlysecure.keychain", ".remote.SshAuthenticationService", "OpenKeychain"),
+            SshKeyProvider("com.artemchep.keyguard", ".SshAgentService", "Keyguard"),
+        )
+        val agent = KeyguardAgent(context) { providers }
+        try {
+            agent.bind()
+            fail("expected ProviderChoiceRequired")
+        } catch (error: ProviderChoiceRequired) {
+            assertEquals(providers, error.providers)
+        }
+    }
+
+    @Test
+    fun bindWithRequestedPackageDoesNotAskForAChoice() = kotlinx.coroutines.runBlocking {
+        val providers = listOf(
+            SshKeyProvider("org.sufficientlysecure.keychain", ".remote.SshAuthenticationService", "OpenKeychain"),
+            SshKeyProvider("com.artemchep.keyguard", ".SshAgentService", "Keyguard"),
+        )
+        val resolution = resolveProvider(providers, "com.artemchep.keyguard")
+        assertTrue(resolution is ProviderResolution.Use)
+        assertEquals("com.artemchep.keyguard", (resolution as ProviderResolution.Use).provider.packageName)
+    }
+
+    @Test
+    fun listProvidersReturnsWhatTheResolverSees() {
+        val providers = listOf(
+            SshKeyProvider("com.artemchep.keyguard", ".SshAgentService", "Keyguard"),
+        )
+        val agent = KeyguardAgent(context) { providers }
+        assertEquals(providers, agent.listProviders())
+        assertTrue(agent.isAvailable())
+    }
+
+    @Test
+    fun isAvailableIsFalseWithoutProviders() {
+        val agent = KeyguardAgent(context) { emptyList() }
+        assertTrue(!agent.isAvailable())
+    }
 }
