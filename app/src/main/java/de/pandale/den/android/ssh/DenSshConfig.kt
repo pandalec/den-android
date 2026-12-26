@@ -29,9 +29,6 @@ class DenSshConfig(
         require(password == null || keyguardEntry == null) {
             "SSH password and Keyguard are mutually exclusive"
         }
-        require(hostKey != null || password != null) {
-            "SSH host key is required for key-based authentication"
-        }
         require(port in 1..65535) { "SSH port is invalid" }
         if (hostKey != null) {
             require(hostKey.type.isNotBlank()) { "SSH host key type is blank" }

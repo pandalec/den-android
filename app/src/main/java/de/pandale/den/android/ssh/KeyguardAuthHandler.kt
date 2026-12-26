@@ -4,10 +4,18 @@ import org.connectbot.sshlib.AuthHandler
 import org.connectbot.sshlib.AuthPublicKey
 import org.connectbot.sshlib.KeyboardInteractiveCallback
 
+fun interface KeyguardSigner {
+    suspend fun sign(keyId: String, data: ByteArray): ByteArray
+}
+
 class KeyguardAuthHandler(
-    private val agent: KeyguardAgent,
+    private val signer: KeyguardSigner,
     private val keyEntry: KeyguardKeyEntry,
 ) : AuthHandler {
+    private var signatureRequested = false
+
+    private val keyName: String
+        get() = keyEntry.description.ifEmpty { keyEntry.keyId }
 
     override suspend fun onPublicKeysNeeded(): List<AuthPublicKey> {
         return listOf(
@@ -19,7 +27,8 @@ class KeyguardAuthHandler(
         if (!key.publicKeyBlob.contentEquals(keyEntry.publicKeyBlob)) {
             throw KeyguardException("Signature requested for unknown key")
         }
-        return agent.sign(keyEntry.keyId, dataToSign)
+        signatureRequested = true
+        return signer.sign(keyEntry.keyId, dataToSign)
     }
 
     override suspend fun onKeyboardInteractivePrompt(
@@ -27,10 +36,18 @@ class KeyguardAuthHandler(
         instruction: String,
         prompts: List<KeyboardInteractiveCallback.Prompt>,
     ): List<String> {
-        throw KeyguardException("Keyboard-interactive auth not supported with Keyguard")
+        throw KeyguardException(rejectionMessage())
     }
 
     override suspend fun onPasswordNeeded(): String {
-        throw KeyguardException("Password auth not supported with Keyguard")
+        throw KeyguardException(rejectionMessage())
+    }
+
+    private fun rejectionMessage(): String = if (signatureRequested) {
+        "SSH server rejected the signed publickey request for key '$keyName' " +
+            "(signature was sent but not accepted)"
+    } else {
+        "SSH server did not accept the public key '$keyName' " +
+            "(not authorized or publickey auth disabled)"
     }
 }

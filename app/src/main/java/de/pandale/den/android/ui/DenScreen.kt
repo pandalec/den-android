@@ -852,6 +852,7 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                                 enabled = state.mouseWheel,
                                 onWheel = viewModel::dispatchMouseWheel,
                                 onClick = viewModel::dispatchMouseClick,
+                                selectionActive = viewModel::selectionActive,
                             ),
                         typeface = state.terminalFont.typeface(context),
                         initialFontSize = state.fontSizeSp.sp,
@@ -861,6 +862,9 @@ private fun AttachedPage(state: DenUiState, viewModel: DenViewModel, modifier: M
                         showSoftKeyboard = true,
                         modifierManager = viewModel.modifiers,
                         onImeVisibilityChanged = { visible -> imeVisible = visible },
+                        onSelectionControllerAvailable = { controller ->
+                            viewModel.onSelectionControllerAvailable(controller)
+                        },
                         onPageGesture = if (state.mouseWheel) {
                             null
                         } else {

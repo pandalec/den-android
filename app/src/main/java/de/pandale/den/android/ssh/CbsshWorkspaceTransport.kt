@@ -92,7 +92,10 @@ class CbsshWorkspaceTransport private constructor(
                         }
                         authMethod = "keyguard"
                         keyguardAgent.bind(config.keyguardEntry.providerPackage.takeIf { it.isNotEmpty() })
-                        val handler = KeyguardAuthHandler(keyguardAgent, config.keyguardEntry)
+                        val handler = KeyguardAuthHandler(
+                            signer = KeyguardSigner { keyId, data -> keyguardAgent.sign(keyId, data) },
+                            keyEntry = config.keyguardEntry,
+                        )
                         client.authenticate(config.username, handler)
                     }
                     config.password == null -> {

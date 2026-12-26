@@ -1,6 +1,8 @@
 package de.pandale.den.android.ssh
 
 import org.connectbot.sshlib.PublicKey
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -54,10 +56,11 @@ class DenSshConfigTest {
     }
 
     @Test
-    fun privateKeyRequiresPinnedHostKey() {
-        assertThrows(IllegalArgumentException::class.java) {
-            config(host = "10.0.0.1", hostKey = null)
-        }
+    fun privateKeyWithoutPinnedHostKeyIsAllowedForTrustOnFirstUse() {
+        val config = config(host = "10.0.0.1", hostKey = null)
+
+        assertNull(config.hostKey)
+        assertEquals("key", config.privateKeyData)
     }
 
     @Test

@@ -51,4 +51,35 @@ class ExtraKeysConfigTest {
         assertEquals(ExtraKey.entries.toList(), decoded.order)
         assertEquals(ExtraKey.entries.toSet(), decoded.visible)
     }
+
+    @Test
+    fun configSavedBeforeActionKeysGainThemAsVisible() {
+        val legacyOrder = ExtraKey.entries.filter { it != ExtraKey.SELECT && it != ExtraKey.COPY && it != ExtraKey.PASTE }
+        val legacyVisible = legacyOrder.filter { it != ExtraKey.DEL }.toSet()
+
+        val decoded = ExtraKeysConfig.decode(
+            enabled = true,
+            orderText = legacyOrder.joinToString(",") { it.name },
+            visibleText = legacyVisible.joinToString(",") { it.name },
+        )
+
+        assertEquals(ExtraKey.entries.toList(), decoded.order)
+        assertTrue(ExtraKey.SELECT in decoded.visible)
+        assertTrue(ExtraKey.COPY in decoded.visible)
+        assertTrue(ExtraKey.PASTE in decoded.visible)
+        assertFalse(ExtraKey.DEL in decoded.visible)
+    }
+
+    @Test
+    fun currentConfigKeepsExactVisibilityChoices() {
+        val visible = ExtraKey.entries.toSet() - ExtraKey.DEL - ExtraKey.COPY
+
+        val decoded = ExtraKeysConfig.decode(
+            enabled = true,
+            orderText = ExtraKeysConfig.encodeOrder(ExtraKey.entries.toList()),
+            visibleText = ExtraKeysConfig.encodeVisible(visible),
+        )
+
+        assertEquals(visible, decoded.visible)
+    }
 }
