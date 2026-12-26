@@ -60,6 +60,8 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -265,36 +267,64 @@ private fun ConnectPage(
                 val entry = state.form.keyguardEntry
                 if (entry != null) {
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.description.ifEmpty { entry.keyId },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(entry.publicKeyType)
+                                            if (entry.providerLabel.isNotEmpty()) {
+                                                append(" via ").append(entry.providerLabel)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::clearKeyguardKey,
+                                    enabled = !state.busy,
+                                ) {
+                                    Text(stringResource(R.string.keyguard_change_key))
+                                }
+                            }
+                            SelectionContainer {
                                 Text(
-                                    text = entry.description.ifEmpty { entry.keyId },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
+                                    text = viewModel.keyguardPublicKeyLine(entry),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = entry.publicKeyType,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
                             }
-                            OutlinedButton(
-                                onClick = viewModel::copyKeyguardPublicKey,
-                                enabled = !state.busy,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(stringResource(R.string.keyguard_copy_key))
-                            }
-                            OutlinedButton(
-                                onClick = viewModel::clearKeyguardKey,
-                                enabled = !state.busy,
-                            ) {
-                                Text(stringResource(R.string.keyguard_change_key))
+                                OutlinedButton(
+                                    onClick = viewModel::copyKeyguardPublicKey,
+                                    enabled = !state.busy,
+                                ) {
+                                    Text(stringResource(R.string.keyguard_copy_key))
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::copySshInstallCommand,
+                                    enabled = !state.busy && state.form.host.isNotBlank(),
+                                ) {
+                                    Text(stringResource(R.string.keyguard_copy_install_command))
+                                }
                             }
                         }
                     }
@@ -311,6 +341,9 @@ private fun ConnectPage(
                     FieldErrorText(state.form.errors, ConnectField.KEYGUARD_KEY)
                 }
             }
+        }
+        if (state.sshKeyProviders.isNotEmpty()) {
+            SshProviderChoiceDialog(state, viewModel)
         }
         OutlinedTextField(
             value = state.form.hostKey,
@@ -369,6 +402,42 @@ private fun ConnectPage(
             )
         }
     }
+}
+
+@Composable
+private fun SshProviderChoiceDialog(state: DenUiState, viewModel: DenViewModel) {
+    AlertDialog(
+        onDismissRequest = viewModel::cancelProviderChoice,
+        title = { Text(stringResource(R.string.ssh_provider_choose_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.ssh_provider_choose_body),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                state.sshKeyProviders.forEach { provider ->
+                    OutlinedButton(
+                        onClick = { viewModel.onSshProviderChosen(provider.packageName) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            Text(provider.label)
+                            Text(
+                                text = provider.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = viewModel::cancelProviderChoice) {
+                Text(stringResource(R.string.host_key_cancel))
+            }
+        },
+    )
 }
 
 @Composable

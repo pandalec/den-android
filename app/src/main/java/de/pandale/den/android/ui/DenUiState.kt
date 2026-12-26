@@ -1,5 +1,7 @@
 package de.pandale.den.android.ui
 
+import de.pandale.den.android.ssh.SshKeyProvider
+
 enum class DenPage {
     CONNECT,
     WORKSPACES,
@@ -50,6 +52,7 @@ data class DenUiState(
     val notifyText: String? = null,
     val errorText: String? = null,
     val clipboardMime: String? = null,
+    val sshKeyProviders: List<SshKeyProvider> = emptyList(),
     val tools: List<String> = emptyList(),
     val toolsLoaded: Boolean = false,
     val toolError: String? = null,

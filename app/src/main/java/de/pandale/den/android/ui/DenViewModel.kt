@@ -18,7 +18,9 @@ import de.pandale.den.android.ssh.KeyguardKeyEntry
 import de.pandale.den.android.ssh.KeyguardKeyStore
 import de.pandale.den.android.ssh.KeyguardUserInteractionRequired
 import de.pandale.den.android.ssh.OpenSshPublicKey
+import de.pandale.den.android.ssh.ProviderChoiceRequired
 import de.pandale.den.android.ssh.SshHostKeyUnknownException
+import de.pandale.den.android.ssh.SshInstallCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -632,16 +634,16 @@ class DenViewModel internal constructor(
 
     fun onPasswordChange(value: String) = updateForm(ConnectField.PASSWORD) { it.copy(password = value) }
 
-    fun selectKeyguardKey() {
+    fun selectKeyguardKey(providerPackage: String? = null) {
         val agent = keyguardAgent ?: run {
             mutableState.update {
-                it.copy(connectError = "Keyguard is not available on this device")
+                it.copy(connectError = "No SSH key app is available on this device")
             }
             return
         }
         val store = keyguardKeyStore ?: run {
             mutableState.update {
-                it.copy(connectError = "Keyguard key store is not available")
+                it.copy(connectError = "SSH key store is not available")
             }
             return
         }
@@ -650,19 +652,30 @@ class DenViewModel internal constructor(
         }
         launchOperation {
             try {
-                agent.bind()
+                agent.bind(providerPackage)
                 val (keyId, description) = agent.selectKey()
                 completeKeyguardKeySelection(agent, store, keyId, description)
+            } catch (error: ProviderChoiceRequired) {
+                mutableState.update { it.copy(sshKeyProviders = error.providers) }
             } catch (error: KeyguardUserInteractionRequired) {
                 mutableKeyguardInteraction.emit(error.pendingIntent)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(connectError = "Keyguard key selection failed: ${error.message}")
+                    it.copy(connectError = "SSH key selection failed: ${error.message}")
                 }
             }
         }
+    }
+
+    fun onSshProviderChosen(packageName: String) {
+        mutableState.update { it.copy(sshKeyProviders = emptyList()) }
+        selectKeyguardKey(packageName)
+    }
+
+    fun cancelProviderChoice() {
+        mutableState.update { it.copy(sshKeyProviders = emptyList()) }
     }
 
     fun onKeyguardKeySelected(keyId: String, description: String) {
@@ -678,7 +691,7 @@ class DenViewModel internal constructor(
                 throw error
             } catch (error: Exception) {
                 mutableState.update {
-                    it.copy(connectError = "Keyguard key selection failed: ${error.message}")
+                    it.copy(connectError = "SSH key selection failed: ${error.message}")
                 }
             }
         }
@@ -692,11 +705,14 @@ class DenViewModel internal constructor(
     ) {
         val sshPublicKey = agent.getSshPublicKey(keyId)
         val parsed = OpenSshPublicKey.parse(sshPublicKey)
+        val provider = agent.boundProvider
         val entry = KeyguardKeyEntry(
             keyId = keyId,
             description = description,
             publicKeyType = parsed.type,
             publicKeyBlob = parsed.encoded,
+            providerPackage = provider?.packageName ?: "",
+            providerLabel = provider?.label ?: "",
         )
         val host = mutableState.value.form.host.trim()
         val port = mutableState.value.form.port.trim().toIntOrNull() ?: 22
@@ -708,6 +724,7 @@ class DenViewModel internal constructor(
                     errors = current.form.errors - ConnectField.KEYGUARD_KEY,
                 ),
                 connectError = null,
+                sshKeyProviders = emptyList(),
             )
         }
     }
@@ -718,7 +735,7 @@ class DenViewModel internal constructor(
 
     fun onKeyguardResultUnreadable(message: String) {
         mutableState.update {
-            it.copy(connectError = "Keyguard key selection failed: $message")
+            it.copy(connectError = "SSH key selection failed: $message")
         }
     }
 
@@ -746,16 +763,44 @@ class DenViewModel internal constructor(
     fun copyKeyguardPublicKey() {
         val entry = mutableState.value.form.keyguardEntry ?: return
         try {
-            val publicKey = org.connectbot.sshlib.PublicKey(entry.publicKeyType, entry.publicKeyBlob)
-            val openSshFormat = OpenSshPublicKey.format(publicKey)
-            val comment = entry.description.ifEmpty { entry.keyId }
-            clipboardPort.copyText("$openSshFormat $comment")
+            clipboardPort.copyText(keyguardPublicKeyLine(entry))
             mutableState.update { it.copy(clipboardMime = "text/plain", errorText = null) }
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(errorText = "Clipboard copy failed: ${error.describe()}")
             }
         }
+    }
+
+    fun copySshInstallCommand() {
+        val state = mutableState.value
+        val entry = state.form.keyguardEntry ?: return
+        try {
+            val command = SshInstallCommand.build(
+                publicKeyLine = keyguardPublicKeyLine(entry),
+                username = state.form.username.trim(),
+                host = state.form.host.trim(),
+                port = state.form.port.trim(),
+            )
+            clipboardPort.copyText(command)
+            mutableState.update {
+                it.copy(
+                    clipboardMime = "text/plain",
+                    errorText = "Install command copied. Run it on a machine that can reach the host.",
+                )
+            }
+        } catch (error: Exception) {
+            mutableState.update {
+                it.copy(errorText = "Could not build the install command: ${error.describe()}")
+            }
+        }
+    }
+
+    internal fun keyguardPublicKeyLine(entry: KeyguardKeyEntry): String {
+        val publicKey = org.connectbot.sshlib.PublicKey(entry.publicKeyType, entry.publicKeyBlob)
+        val openSshFormat = OpenSshPublicKey.format(publicKey)
+        val comment = entry.description.ifEmpty { entry.keyId }
+        return "$openSshFormat $comment"
     }
 
     fun onHostKeyChange(value: String) = updateForm(ConnectField.HOST_KEY) { it.copy(hostKey = value) }
