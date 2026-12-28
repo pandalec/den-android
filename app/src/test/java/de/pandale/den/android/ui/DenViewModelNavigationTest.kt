@@ -681,6 +681,87 @@ class DenViewModelNavigationTest {
     }
 
     @Test
+    fun colorSchemeQueryRespondsWithDarkForDefaultTheme() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            val leg = transport.legs.single()
+
+            leg.output.send("\u001b[?996n".encodeToByteArray())
+
+            val expected = "\u001b[?997;1n".encodeToByteArray()
+            awaitUntil(target) { leg.inputs.any { it.contentEquals(expected) } }
+            assertArrayEquals(expected, leg.inputs.single())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun colorSchemeQuerySplitAcrossChunksStillResponds() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            val leg = transport.legs.single()
+
+            leg.output.send("\u001b[?99".encodeToByteArray())
+            leg.output.send("6n".encodeToByteArray())
+
+            val expected = "\u001b[?997;1n".encodeToByteArray()
+            awaitUntil(target) { leg.inputs.any { it.contentEquals(expected) } }
+            assertArrayEquals(expected, leg.inputs.single())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun colorSchemeQueryRespondsWithLightForLatteTheme() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            target.onTerminalThemeChange(TerminalTheme.CATPPUCCIN_LATTE)
+            awaitUntil(target) { it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN_LATTE }
+            val leg = transport.legs.single()
+            leg.inputs.clear()
+
+            leg.output.send("\u001b[?996n".encodeToByteArray())
+
+            val expected = "\u001b[?997;2n".encodeToByteArray()
+            awaitUntil(target) { leg.inputs.any { it.contentEquals(expected) } }
+            assertArrayEquals(expected, leg.inputs.single())
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
+    fun terminalThemeChangeSendsProactiveColorSchemeReport() = runBlocking {
+        val transport = NavTransport()
+        val viewModelStore = ViewModelStore()
+        val target = viewModel(viewModelStore, transport)
+        try {
+            attachWorkspace(target)
+            val leg = transport.legs.single()
+            leg.inputs.clear()
+
+            target.onTerminalThemeChange(TerminalTheme.CATPPUCCIN_LATTE)
+
+            val expected = "\u001b[?997;2n".encodeToByteArray()
+            awaitUntil(target) { leg.inputs.any { it.contentEquals(expected) } }
+            assertTrue(leg.inputs.any { it.contentEquals(expected) })
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    @Test
     fun mouseWheelEnabledAtDispatchIsRevalidatedBeforeWrite() = runBlocking {
         val transport = NavTransport()
         val terminalFactory = NavTerminalFactory()

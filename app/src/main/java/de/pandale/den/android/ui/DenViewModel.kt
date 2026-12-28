@@ -135,6 +135,26 @@ internal class OrderedEventPump<T>(
     }
 }
 
+private val CSI_COLOR_SCHEME_QUERY = byteArrayOf(0x1b, 0x5b, 0x3f, 0x39, 0x39, 0x36, 0x6e)
+private val CSI_COLOR_SCHEME_DARK = byteArrayOf(0x1b, 0x5b, 0x3f, 0x39, 0x39, 0x37, 0x3b, 0x31, 0x6e)
+private val CSI_COLOR_SCHEME_LIGHT = byteArrayOf(0x1b, 0x5b, 0x3f, 0x39, 0x39, 0x37, 0x3b, 0x32, 0x6e)
+
+private fun ByteArray.indexOf(pattern: ByteArray, start: Int = 0): Int {
+    if (pattern.isEmpty()) return start
+    if (start > size - pattern.size) return -1
+    for (index in start..size - pattern.size) {
+        var matched = true
+        for (offset in pattern.indices) {
+            if (this[index + offset] != pattern[offset]) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return index
+    }
+    return -1
+}
+
 class DenViewModel internal constructor(
     private val terminalFactory: DenTerminalFactory = TermlibTerminalFactory(),
     private val hostKeyStore: DenHostKeyStore = InMemoryDenHostKeyStore(),
@@ -235,6 +255,8 @@ class DenViewModel internal constructor(
 
     private var generationCounter = 0L
 
+    private val colorSchemeQueryBuffers = mutableMapOf<String, ByteArray>()
+
     private val terminalEvents = OrderedEventPump(scope, terminalEventGate, ::handleTerminalEvent)
 
     private fun nextGeneration(): Long = synchronized(lifecycleLock) { ++generationCounter }
@@ -262,6 +284,7 @@ class DenViewModel internal constructor(
                     return
                 }
                 mouseModes.retain(state.legs.map { it.identity.name }.toSet())
+                retainColorSchemeBuffers(state.legs.map { it.identity.name }.toSet())
                 terminals.sync(state.legs)
             }
 
@@ -292,6 +315,7 @@ class DenViewModel internal constructor(
                     return
                 }
                 val mouseWheel = mouseModes.accept(session, data)
+                interceptColorSchemeQuery(session, data)
                 try {
                     if (!terminals.append(session, data)) {
                         mutableState.update {
@@ -414,6 +438,7 @@ class DenViewModel internal constructor(
                 }
                 terminals.remove(session)
                 mouseModes.retain(remainingTabs.map { it.session }.toSet())
+                retainColorSchemeBuffers(remainingTabs.map { it.session }.toSet())
                 mutableState.update {
                     it.copy(
                         tabs = remainingTabs,
@@ -598,6 +623,7 @@ class DenViewModel internal constructor(
             val resolved = mutableState.value.copy(terminalTheme = theme).resolvedTerminalTheme
             terminals.applyTheme(resolved)
             mutableState.update { it.copy(terminalTheme = theme, settingsError = null) }
+            sendColorSchemeReport()
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(settingsError = "Could not save terminal theme: ${error.describe()}")
@@ -614,6 +640,7 @@ class DenViewModel internal constructor(
             val resolved = mutableState.value.copy(terminalThemeMode = mode).resolvedTerminalTheme
             terminals.applyTheme(resolved)
             mutableState.update { it.copy(terminalThemeMode = mode, settingsError = null) }
+            sendColorSchemeReport()
         } catch (error: Exception) {
             mutableState.update {
                 it.copy(settingsError = "Could not save terminal theme mode: ${error.describe()}")
@@ -630,6 +657,7 @@ class DenViewModel internal constructor(
         ).resolvedTerminalTheme
         terminals.applyTheme(resolved)
         mutableState.update { it.copy(systemInDarkTheme = systemInDarkTheme) }
+        sendColorSchemeReport()
     }
 
     fun onFontSizeChange(size: Int) {
@@ -2252,6 +2280,51 @@ class DenViewModel internal constructor(
         terminalEvents.send(TerminalEvent.Input(current, routePath, sessionName, data))
     }
 
+    private fun retainColorSchemeBuffers(sessionNames: Set<String>) {
+        colorSchemeQueryBuffers.keys.retainAll(sessionNames)
+    }
+
+    private fun interceptColorSchemeQuery(sessionName: String, data: ByteArray) {
+        val client = session ?: return
+        val previous = colorSchemeQueryBuffers[sessionName] ?: byteArrayOf()
+        val combined = previous + data
+        var searchFrom = 0
+        while (true) {
+            val index = combined.indexOf(CSI_COLOR_SCHEME_QUERY, searchFrom)
+            if (index < 0) break
+            val response = if (mutableState.value.resolvedTerminalTheme.isLight) {
+                CSI_COLOR_SCHEME_LIGHT
+            } else {
+                CSI_COLOR_SCHEME_DARK
+            }
+            scope.launch {
+                client.writeInput(sessionName, response)
+            }
+            searchFrom = index + CSI_COLOR_SCHEME_QUERY.size
+        }
+        val keep = CSI_COLOR_SCHEME_QUERY.size - 1
+        colorSchemeQueryBuffers[sessionName] = if (combined.size > keep) {
+            combined.copyOfRange(combined.size - keep, combined.size)
+        } else {
+            combined
+        }
+    }
+
+    private fun sendColorSchemeReport() {
+        val client = session ?: return
+        val state = mutableState.value
+        if (state.page != DenPage.ATTACHED) return
+        val response = if (state.resolvedTerminalTheme.isLight) {
+            CSI_COLOR_SCHEME_LIGHT
+        } else {
+            CSI_COLOR_SCHEME_DARK
+        }
+        val sessionName = state.selectedTab ?: return
+        scope.launch {
+            client.writeInput(sessionName, response)
+        }
+    }
+
     private fun onTerminalResize(sessionName: String, dimensions: TerminalDimensions) {
         lastPtyWidthChars = dimensions.columns
         lastPtyHeightRows = dimensions.rows
@@ -2424,6 +2497,7 @@ class DenViewModel internal constructor(
     ): DenUiState {
         val sessionNames = attached.legs.mapTo(HashSet()) { it.identity.name }
         mouseModes.retain(sessionNames)
+        retainColorSchemeBuffers(sessionNames)
         terminals.sync(attached.legs)
         buffers.retain(sessionNames)
         val selected = attached.selected.identity.name
