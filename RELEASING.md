@@ -12,7 +12,7 @@ signature.
 
 ## Compatibility and required evidence
 
-Version 0.4.2 uses versionCode 30, requires Android 12/API 31 or newer, and
+Version 0.4.3 uses versionCode 31, requires Android 12/API 31 or newer, and
 requires den/dend 0.10.15 or newer for `SessionInfo.remote`. The current
 compatibility target is den/dend 0.11.0 with protocol 2. Only `remote: true`
 denotes a remote-table row; absent or false `remote` values remain local even
