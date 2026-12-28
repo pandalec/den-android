@@ -51,6 +51,17 @@ class CbsshWorkspaceTransport private constructor(
     override val supportsModeHistory: Boolean = true
     private val closed = AtomicBoolean(false)
 
+    @Volatile
+    private var ptyWidthChars: Int = 0
+
+    @Volatile
+    private var ptyHeightRows: Int = 0
+
+    override fun setPtyDimensions(widthChars: Int, heightRows: Int) {
+        ptyWidthChars = widthChars
+        ptyHeightRows = heightRows
+    }
+
     companion object {
         private const val ATTACH_HANDSHAKE_TIMEOUT_MS = 15_000L
         private const val EXEC_TIMEOUT_MS = 10_000L
@@ -206,7 +217,16 @@ class CbsshWorkspaceTransport private constructor(
     ): AttachLeg {
         val session = openSession()
         try {
-            if (!session.requestPty(terminalType = "xterm-256color")) {
+            val widthChars = ptyWidthChars.takeIf { it > 0 } ?: 80
+            val heightRows = ptyHeightRows.takeIf { it > 0 } ?: 24
+            if (!session.requestPty(
+                    terminalType = "xterm-256color",
+                    widthChars = widthChars,
+                    heightRows = heightRows,
+                    widthPixels = 0,
+                    heightPixels = 0,
+                )
+            ) {
                 throw SshTransportException("SSH server rejected PTY request")
             }
             if (!session.requestExec(command)) {

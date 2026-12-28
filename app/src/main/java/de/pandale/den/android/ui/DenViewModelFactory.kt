@@ -15,6 +15,8 @@ class DenViewModelFactory(
     private val sshKeyAgent: SshKeyAgent? = null,
     private val sshKeyStore: SshKeyStore? = null,
     private val initialPage: DenPage = DenPage.CONNECT,
+    private val initialPtyWidthChars: Int = 0,
+    private val initialPtyHeightRows: Int = 0,
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return modelClass.cast(
@@ -27,6 +29,8 @@ class DenViewModelFactory(
                 sshKeyAgent = sshKeyAgent,
                 sshKeyStore = sshKeyStore,
                 initialPage = initialPage,
+                initialPtyWidthChars = initialPtyWidthChars,
+                initialPtyHeightRows = initialPtyHeightRows,
             ),
         )!!
     }
