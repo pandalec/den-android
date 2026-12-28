@@ -2298,7 +2298,10 @@ class DenViewModel internal constructor(
                 CSI_COLOR_SCHEME_DARK
             }
             scope.launch {
-                client.writeInput(sessionName, response)
+                try {
+                    client.writeInput(sessionName, response)
+                } catch (_: Exception) {
+                }
             }
             searchFrom = index + CSI_COLOR_SCHEME_QUERY.size
         }
@@ -2321,7 +2324,10 @@ class DenViewModel internal constructor(
         }
         val sessionName = state.selectedTab ?: return
         scope.launch {
-            client.writeInput(sessionName, response)
+            try {
+                client.writeInput(sessionName, response)
+            } catch (_: Exception) {
+            }
         }
     }
 

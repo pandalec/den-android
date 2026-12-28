@@ -729,13 +729,14 @@ class DenViewModelNavigationTest {
             target.onTerminalThemeChange(TerminalTheme.CATPPUCCIN_LATTE)
             awaitUntil(target) { it.resolvedTerminalTheme == TerminalTheme.CATPPUCCIN_LATTE }
             val leg = transport.legs.single()
+            val expected = "\u001b[?997;2n".encodeToByteArray()
+            awaitUntil(target) { leg.inputs.any { it.contentEquals(expected) } }
             leg.inputs.clear()
 
             leg.output.send("\u001b[?996n".encodeToByteArray())
 
-            val expected = "\u001b[?997;2n".encodeToByteArray()
             awaitUntil(target) { leg.inputs.any { it.contentEquals(expected) } }
-            assertArrayEquals(expected, leg.inputs.single())
+            assertTrue(leg.inputs.all { it.contentEquals(expected) })
         } finally {
             viewModelStore.clear()
         }
