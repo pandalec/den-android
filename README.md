@@ -85,7 +85,7 @@ original icon. A different code can be set for long-press.
 
 ## Requirements
 
-- Android 8.0 or newer
+- Android 12 (API 31) or newer
 - A den host on your LAN running den/dend 0.10.15 or newer
 - SSH access to that host (key-based or password)
 
