@@ -116,7 +116,10 @@ class DenTerminalRegistry(
                 terminal.emulator?.let(theme::applyTo)
                 preview.emulator?.let(theme::applyTo)
             }
-            dimensions[session]?.let { preview.resize(it) }
+            dimensions[session]?.let {
+                terminal.resize(it)
+                preview.resize(it)
+            }
         }
     }
 

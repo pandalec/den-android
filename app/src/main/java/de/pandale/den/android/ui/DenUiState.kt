@@ -52,6 +52,7 @@ data class DenUiState(
     val tabs: List<TabRowState> = emptyList(),
     val selectedTab: String? = null,
     val terminalDims: Map<String, TerminalDimensions> = emptyMap(),
+    val terminalRefreshGeneration: Long = 0L,
     val statusText: String? = null,
     val notifyText: String? = null,
     val errorText: String? = null,

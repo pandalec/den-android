@@ -1976,7 +1976,9 @@ class DenViewModel internal constructor(
             handedOff = true
             attachPublicationGate()
             mutableState.update {
-                it.withAttached(attached, originPage)
+                it.withAttached(attached, originPage).copy(
+                    terminalRefreshGeneration = it.terminalRefreshGeneration + 1,
+                )
             }
             val saveFailure = saveReconnectStore(
                 attached.plan.workspace,

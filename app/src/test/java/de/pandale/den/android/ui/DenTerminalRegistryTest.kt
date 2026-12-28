@@ -327,4 +327,23 @@ class DenTerminalRegistryTest {
         assertNull(registry.previewTerminal("one"))
         assertNull(registry.dimensions("missing"))
     }
+
+    @Test
+    fun syncResizesRecreatedMainTerminalToKnownDimensions() {
+        val factory = FakeFactory()
+        val registry = newRegistry(factory)
+        val original = FakeLeg("one")
+        registry.sync(listOf(original))
+        val dims = TerminalDimensions(24, 80, 640, 384)
+        registry.resizePreview("one", dims)
+        val oldMain = factory.mainCreations.single().terminal
+
+        registry.sync(listOf(FakeLeg("one")))
+
+        assertEquals(1, oldMain.closeCount)
+        val newMain = factory.mainCreations.last().terminal
+        val newPreview = factory.previewCreations.last().terminal
+        assertEquals(listOf(dims), newMain.resizes)
+        assertEquals(listOf(dims), newPreview.resizes)
+    }
 }
