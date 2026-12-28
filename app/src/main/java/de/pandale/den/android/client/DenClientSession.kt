@@ -48,6 +48,7 @@ interface RouteBridge : Closeable {
 
 interface RouteBridgeTransport : WorkspaceTransport {
     suspend fun openRouteBridge(command: String): RouteBridge
+    fun setPtyDimensions(widthChars: Int, heightRows: Int) {}
 }
 
 interface DenClientSessionListener {
@@ -588,6 +589,10 @@ class DenClientSession internal constructor(
             source.exec(DenCommand.pasteImageFile(path), bytes).requireSuccess()
             path
         }
+    }
+
+    fun setPtyDimensions(widthChars: Int, heightRows: Int) {
+        transport.setPtyDimensions(widthChars, heightRows)
     }
 
     suspend fun resize(

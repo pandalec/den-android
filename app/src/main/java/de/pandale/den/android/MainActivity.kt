@@ -30,6 +30,10 @@ class MainActivity : ComponentActivity() {
     private val reconnectStore by lazy { SharedPreferencesReconnectStore(applicationContext) }
 
     private val viewModel: DenViewModel by lazy {
+        val metrics = resources.displayMetrics
+        val density = metrics.density.takeIf { it > 0f } ?: 1f
+        val widthDp = metrics.widthPixels / density
+        val heightDp = metrics.heightPixels / density
         val factory = DenViewModelFactory(
             hostKeyStore = SharedPreferencesDenHostKeyStore(applicationContext),
             knownHostStore = SharedPreferencesKnownHostStore(applicationContext),
@@ -39,6 +43,8 @@ class MainActivity : ComponentActivity() {
             sshKeyAgent = SshKeyAgent(applicationContext),
             sshKeyStore = SshKeyStore(applicationContext),
             initialPage = DenPage.CONNECT,
+            initialPtyWidthChars = (widthDp / 9f).toInt().coerceIn(40, 220),
+            initialPtyHeightRows = ((heightDp * 0.45f) / 21f).toInt().coerceIn(12, 60),
         )
         ViewModelProvider(this, factory)[DenViewModel::class.java]
     }

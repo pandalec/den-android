@@ -147,6 +147,8 @@ class DenViewModel internal constructor(
     private val terminalEventGate: suspend () -> Unit = {},
     private val attachPublicationGate: suspend () -> Unit = {},
     initialPage: DenPage = DenPage.CONNECT,
+    initialPtyWidthChars: Int = 0,
+    initialPtyHeightRows: Int = 0,
     private val transportFactory: suspend (DenSshConfig) -> RouteBridgeTransport = {
         CbsshWorkspaceTransport.connect(it, sshKeyAgent)
     },
@@ -155,6 +157,12 @@ class DenViewModel internal constructor(
     private val operationMutex = Mutex()
     private val lifecycleLock = Any()
     private var hostResumeGeneration = 0L
+
+    @Volatile
+    private var lastPtyWidthChars: Int = initialPtyWidthChars
+
+    @Volatile
+    private var lastPtyHeightRows: Int = initialPtyHeightRows
 
     private val mutableSshKeyInteraction = MutableSharedFlow<android.app.PendingIntent>(
         extraBufferCapacity = 1,
@@ -1469,6 +1477,7 @@ class DenViewModel internal constructor(
                 config
             }
             val transport = transportFactory(resolvedConfig)
+            transport.setPtyDimensions(lastPtyWidthChars, lastPtyHeightRows)
             val generation = nextGeneration()
             val newSession = DenClientSession(transport, scope, createListener(generation))
             created = newSession
@@ -1933,6 +1942,7 @@ class DenViewModel internal constructor(
         var handedOff = false
         try {
             val transport = transportFactory(config)
+            transport.setPtyDimensions(lastPtyWidthChars, lastPtyHeightRows)
             freshTransport = transport
             val attached = current.reconnect(transport)
             handedOff = true
@@ -2243,6 +2253,9 @@ class DenViewModel internal constructor(
     }
 
     private fun onTerminalResize(sessionName: String, dimensions: TerminalDimensions) {
+        lastPtyWidthChars = dimensions.columns
+        lastPtyHeightRows = dimensions.rows
+        session?.setPtyDimensions(dimensions.columns, dimensions.rows)
         val (current, routePath) = terminalEventTarget() ?: return
         terminalEvents.send(TerminalEvent.Resize(current, routePath, sessionName, dimensions))
     }
