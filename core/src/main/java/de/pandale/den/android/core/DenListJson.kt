@@ -44,6 +44,7 @@ object DenListJson {
                 pid = row.nullableLong("pid") ?: 0,
                 host = row.nullableString("host"),
                 cwd = row.nullableString("cwd"),
+                remote = row.nullableBoolean("remote") ?: false,
             )
         }
     }

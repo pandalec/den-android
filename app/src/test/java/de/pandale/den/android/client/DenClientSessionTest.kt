@@ -77,6 +77,17 @@ private const val TEST_SOCKET_PREFIX = "'test' '-S' '"
 private const val PIPE_BYTES = 65_536
 private const val LF_BYTE: Byte = 10
 
+private fun toolPolicyRows(host: String?, remote: Boolean?, viewedFrom: String? = null): String {
+    val fields = buildString {
+        if (host != null) append(",\"host\":\"").append(host).append('"')
+        if (remote != null) append(",\"remote\":").append(remote)
+        if (viewedFrom != null) append(",\"viewed_from\":\"").append(viewedFrom).append('"')
+    }
+    return ROWS.lines().joinToString("\n") { line ->
+        if (line.contains("\"name\":\"")) line.replace("}", "$fields}") else line
+    }
+}
+
 private class FakeLeg(
     override val identity: SessionIdentity,
     private val events: MutableList<String>,
@@ -799,6 +810,56 @@ class DenClientSessionTest {
         assertTrue(transport.execCommands.contains(DenCommand.tools()))
         assertTrue(transport.execCommands.contains(DenCommand.hostname()))
         session.detach()
+    }
+
+    @Test
+    fun toolOpenAcceptsLocalRowsUsingRemoteDiscriminator() = runSessionTest {
+        val cases = listOf(
+            "host-absent-remote-absent" to toolPolicyRows(null, null),
+            "host-present-remote-absent" to toolPolicyRows("desktop", null),
+            "host-present-remote-false" to toolPolicyRows("desktop", false),
+            "viewed-from" to toolPolicyRows(null, null, "notebook"),
+        )
+        for ((name, rows) in cases) {
+            val transport = FakeTransport(rowsText = rows)
+            val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+            session.takeover(WORKSPACE, session.createRoute())
+            val from = session.state()?.selected?.identity?.name
+                ?: throw AssertionError("no selected session")
+
+            session.openTool(WORKSPACE, from, "lazygit")
+
+            assertTrue(
+                name,
+                transport.execCommands.contains(
+                    DenCommand.toolTab("lazygit", "/work/one", WORKSPACE, from),
+                ),
+            )
+            session.detach()
+        }
+    }
+
+    @Test
+    fun toolOpenRejectsRemoteTableRowsRegardlessOfHost() = runSessionTest {
+        val cases = listOf(
+            "host-present" to toolPolicyRows("desktop", true),
+            "host-absent" to toolPolicyRows(null, true),
+            "viewed-from" to toolPolicyRows(null, true, "notebook"),
+        )
+        for ((name, rows) in cases) {
+            val transport = FakeTransport()
+            val session = newSession(transport, RecordingListener(), nonceSequence(NONCE_ONE))
+            session.takeover(WORKSPACE, session.createRoute())
+            val from = session.state()?.selected?.identity?.name
+                ?: throw AssertionError("no selected session")
+            transport.rowsText = rows
+
+            val error = expectIllegalState { session.openTool(WORKSPACE, from, "lazygit") }
+
+            assertTrue(name, error.message.orEmpty().contains("No local directory"))
+            assertFalse(name, transport.execCommands.any { it.contains("'den' 'tab'") })
+            session.detach()
+        }
     }
 
     @Test

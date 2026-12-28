@@ -479,9 +479,9 @@ class DenClientSession internal constructor(
             val source = transport
             val rows = DenListJson.parse(source.exec(DenCommand.list()).requireSuccess().stdout)
             val cwd = rows.firstOrNull {
-                it.host == null && it.name == workspace && !it.cwd.isNullOrBlank()
+                !it.remote && it.name == workspace && !it.cwd.isNullOrBlank()
             }?.cwd ?: rows.firstOrNull {
-                it.host == null && it.workspace == workspace && !it.cwd.isNullOrBlank()
+                !it.remote && it.workspace == workspace && !it.cwd.isNullOrBlank()
             }?.cwd ?: throw IllegalStateException("No local directory is known for $workspace")
             val directory = resolveLocalDirectory(source, cwd, workspace)
             val command = DenCommand.toolTab(tool, directory, workspace, fromSession)

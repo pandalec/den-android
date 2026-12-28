@@ -94,7 +94,7 @@ class AttachPlanTest {
             workspace = "workspace-two",
         )
         val synthetic = root.copy(name = "workspace-empty", pid = 0)
-        val remote = root.copy(name = "workspace-remote", host = "example")
+        val remote = root.copy(name = "workspace-remote", host = "example", remote = true)
         val rows = listOf(tabOnly, synthetic, remote, root, tab)
         val names = rows.map { it.name }.toSet()
 

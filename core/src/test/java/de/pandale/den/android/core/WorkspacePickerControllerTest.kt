@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,6 +58,9 @@ private class PickerTransport : WorkspaceTransport {
     var failSessionAttach: String? = null
     var hangSessionAttach: String? = null
     var listPickerSession = true
+    var pickerHost: String? = null
+    var pickerRemote: Boolean? = null
+    var pickerViewedFrom: String? = null
     var closeCount = 0
 
     override suspend fun exec(command: String): CommandResult {
@@ -92,7 +96,15 @@ private class PickerTransport : WorkspaceTransport {
             ROOT.name -> addRow(ROOT, "workspace", null, "new")
             TAB.name -> addRow(TAB, "tab", WORKSPACE, "editor")
             else -> if (listPickerSession && WorkspacePicker.isPicker(identity.name)) {
-                addRow(identity, "ssh", null, identity.name)
+                addRow(
+                    identity,
+                    "ssh",
+                    null,
+                    identity.name,
+                    host = pickerHost,
+                    remote = pickerRemote,
+                    viewedFrom = pickerViewedFrom,
+                )
             }
         }
         return leg
@@ -102,11 +114,51 @@ private class PickerTransport : WorkspaceTransport {
         closeCount += 1
     }
 
-    private fun addRow(identity: SessionIdentity, kind: String, workspace: String?, display: String) {
+    private fun addRow(
+        identity: SessionIdentity,
+        kind: String,
+        workspace: String?,
+        display: String,
+        host: String? = null,
+        remote: Boolean? = null,
+        viewedFrom: String? = null,
+    ) {
         val workspaceJson = workspace?.let { "\"$it\"" } ?: "null"
-        rows += """{"name":"${identity.name}","kind":"$kind","display":"$display","workspace":$workspaceJson,"created":${identity.created},"pid":${identity.pid}}"""
+        val fields = buildString {
+            if (host != null) append(",\"host\":\"").append(host).append('"')
+            if (remote != null) append(",\"remote\":").append(remote)
+            if (viewedFrom != null) append(",\"viewed_from\":\"").append(viewedFrom).append('"')
+        }
+        rows += """{"name":"${identity.name}","kind":"$kind","display":"$display","workspace":$workspaceJson,"created":${identity.created},"pid":${identity.pid}$fields}"""
         zmxNames += identity.name
     }
+}
+
+private data class PickerPolicy(
+    val name: String,
+    val host: String? = null,
+    val remote: Boolean? = null,
+    val viewedFrom: String? = null,
+)
+
+private val LOCAL_PICKER_POLICIES = listOf(
+    PickerPolicy("host-absent-remote-absent"),
+    PickerPolicy("host-present-remote-absent", host = "desktop"),
+    PickerPolicy("host-present-remote-false", host = "desktop", remote = false),
+    PickerPolicy("viewed-from", viewedFrom = "notebook"),
+)
+
+private val REMOTE_PICKER_POLICIES = listOf(
+    PickerPolicy("host-present", host = "desktop", remote = true),
+    PickerPolicy("host-absent", remote = true),
+    PickerPolicy("viewed-from", remote = true, viewedFrom = "notebook"),
+)
+
+private fun PickerTransport.applyPolicy(policy: PickerPolicy): PickerTransport {
+    pickerHost = policy.host
+    pickerRemote = policy.remote
+    pickerViewedFrom = policy.viewedFrom
+    return this
 }
 
 class WorkspacePickerControllerTest {
@@ -270,6 +322,75 @@ class WorkspacePickerControllerTest {
         assertEquals(PICKER, controller.state()?.plan?.workspace)
         assertFalse(pickerLeg.closed)
         controller.detach()
+    }
+
+    @Test
+    fun pickerReadyAcceptsLocalRowsUsingRemoteDiscriminator() = runBlocking {
+        for (policy in LOCAL_PICKER_POLICIES) {
+            val transport = PickerTransport().applyPolicy(policy)
+            val controller = WorkspaceController(transport)
+
+            val state = controller.openPicker(PICKER, ROUTE)
+
+            assertEquals(policy.name, PICKER, state.plan.workspace)
+            controller.detach()
+        }
+    }
+
+    @Test
+    fun pickerReadyRejectsRemoteTableRows() = runBlocking {
+        for (policy in REMOTE_PICKER_POLICIES) {
+            val transport = PickerTransport().applyPolicy(policy)
+            val controller = WorkspaceController(transport, pickerReadyTimeoutMs = 50)
+
+            val error = try {
+                controller.openPicker(PICKER, ROUTE)
+                null
+            } catch (error: Throwable) {
+                error
+            }
+
+            assertTrue(policy.name, error is TimeoutCancellationException)
+            assertTrue(policy.name, transport.legs.single().closed)
+            assertNull(policy.name, controller.state())
+        }
+    }
+
+    @Test
+    fun pickerReconnectAcceptsLocalRowsUsingRemoteDiscriminator() = runBlocking {
+        for (policy in LOCAL_PICKER_POLICIES) {
+            val oldTransport = PickerTransport()
+            val controller = WorkspaceController(oldTransport)
+            controller.openPicker(PICKER, ROUTE)
+            val newTransport = PickerTransport().applyPolicy(policy)
+
+            val state = controller.reconnect(PICKER, ROUTE_TWO, newTransport)
+
+            assertEquals(policy.name, PICKER, state.plan.workspace)
+            assertEquals(policy.name, ROUTE_TWO, state.route)
+            controller.detach()
+        }
+    }
+
+    @Test
+    fun pickerReconnectRejectsRemoteTableRows() = runBlocking {
+        for (policy in REMOTE_PICKER_POLICIES) {
+            val oldTransport = PickerTransport()
+            val controller = WorkspaceController(oldTransport, pickerReadyTimeoutMs = 50)
+            controller.openPicker(PICKER, ROUTE)
+            val newTransport = PickerTransport().applyPolicy(policy)
+
+            val error = try {
+                controller.reconnect(PICKER, ROUTE_TWO, newTransport)
+                null
+            } catch (error: Throwable) {
+                error
+            }
+
+            assertTrue(policy.name, error is TimeoutCancellationException)
+            assertTrue(policy.name, newTransport.legs.single().closed)
+            assertNull(policy.name, controller.state())
+        }
     }
 
     @Test

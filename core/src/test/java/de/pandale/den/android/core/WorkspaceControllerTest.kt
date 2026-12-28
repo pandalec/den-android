@@ -138,6 +138,17 @@ private fun addLateTab(transport: FakeTransport) {
     addTabRow(transport, LATE)
 }
 
+private fun policyRows(host: String?, remote: Boolean?, viewedFrom: String? = null): String {
+    val fields = buildString {
+        if (host != null) append(",\"host\":\"").append(host).append('"')
+        if (remote != null) append(",\"remote\":").append(remote)
+        if (viewedFrom != null) append(",\"viewed_from\":\"").append(viewedFrom).append('"')
+    }
+    return ROWS.lines().joinToString("\n") { line ->
+        if (line.contains("\"name\":\"")) line.replace("}", "$fields}") else line
+    }
+}
+
 class WorkspaceControllerTest {
     @Test
     fun listsExistingWorkspacesWithCapabilityCheck() = runBlocking {
@@ -454,6 +465,56 @@ class WorkspaceControllerTest {
             old.execCommands.takeLast(3),
         )
         assertEquals(0, fresh.closeCount)
+    }
+
+    @Test
+    fun reconnectAcceptsLocalRowsUsingRemoteDiscriminator() = runBlocking {
+        val cases = listOf(
+            "host-absent-remote-absent" to policyRows(null, null),
+            "host-present-remote-absent" to policyRows("desktop", null),
+            "host-present-remote-false" to policyRows("desktop", false),
+            "viewed-from" to policyRows(null, null, "notebook"),
+        )
+        for ((name, rows) in cases) {
+            val old = FakeTransport(rowsText = rows)
+            val controller = WorkspaceController(old)
+            controller.takeover(WORKSPACE, ROUTE)
+            val fresh = FakeTransport(rowsText = rows)
+
+            val state = controller.reconnect(WORKSPACE, ROUTE_TWO, fresh)
+
+            assertEquals(name, listOf(ROOT, ALPHA, EDITOR), state.plan.legs)
+            assertEquals(name, ROUTE_TWO, state.route)
+            controller.detach()
+        }
+    }
+
+    @Test
+    fun reconnectRejectsRemoteTableRowsBeforeMutation() {
+        val cases = listOf(
+            "host-present" to policyRows("desktop", true),
+            "host-absent" to policyRows(null, true),
+            "viewed-from" to policyRows(null, true, "notebook"),
+        )
+        for ((name, rows) in cases) {
+            val old = FakeTransport()
+            val controller = WorkspaceController(old)
+            runBlocking { controller.takeover(WORKSPACE, ROUTE) }
+            val fresh = FakeTransport(rowsText = rows)
+
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { controller.reconnect(WORKSPACE, ROUTE_TWO, fresh) }
+            }
+
+            assertTrue(name, error.message.orEmpty().contains("no real sessions"))
+            runBlocking {
+                assertEquals(name, ROUTE, controller.state()?.route)
+                assertEquals(name, 0, old.closeCount)
+                assertEquals(name, 1, fresh.closeCount)
+                assertTrue(name, fresh.attachCommands.isEmpty())
+                controller.detach()
+            }
+        }
     }
 
     @Test
