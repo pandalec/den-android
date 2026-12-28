@@ -707,25 +707,28 @@ class WorkspaceControllerTest {
     }
 
     @Test
-    fun ensureTabRejectsStaleAndMissingIdentitiesWithoutMutation() = runBlocking {
+    fun ensureTabAcceptsChangedCreatedPidWithSameNames() = runBlocking {
         val transport = FakeTransport()
         val controller = WorkspaceController(transport)
         controller.takeover(WORKSPACE, ROUTE)
         addLateTab(transport)
         transport.rowsText = transport.rowsText.replace("\"pid\":1234", "\"pid\":9999")
 
-        val stale = assertThrows(IllegalArgumentException::class.java) {
-            runBlocking { controller.ensureTab(WORKSPACE, LATE.name) }
-        }
+        val state = controller.ensureTab(WORKSPACE, LATE.name)
 
-        assertTrue(stale.message.orEmpty().contains("identity changed"))
-        assertEquals(3, controller.state()?.attachedCount)
-        assertEquals(3, transport.attachIdentities.size)
-        assertEquals(0, transport.closeCount)
-        assertTrue(transport.legs.all { !it.closed })
+        assertEquals(LATE.name, state.selected.identity.name)
+        assertEquals(4, state.attachedCount)
+    }
 
+    @Test
+    fun ensureTabRejectsMissingLegWithoutMutation() = runBlocking {
+        val transport = FakeTransport()
+        val controller = WorkspaceController(transport)
+        controller.takeover(WORKSPACE, ROUTE)
+        addLateTab(transport)
         transport.rowsText = ROWS
         transport.zmxText = ZMX
+
         val missing = assertThrows(IllegalArgumentException::class.java) {
             runBlocking { controller.ensureTab(WORKSPACE, TAB_TWO.name) }
         }
