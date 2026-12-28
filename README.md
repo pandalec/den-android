@@ -86,8 +86,23 @@ original icon. A different code can be set for long-press.
 ## Requirements
 
 - Android 8.0 or newer
-- A den host on your LAN running den/dend 0.10.12 or newer
+- A den host on your LAN running den/dend 0.10.15 or newer
 - SSH access to that host (key-based or password)
+
+den/dend 0.10.15 is the minimum because it introduced `SessionInfo.remote`.
+The current compatibility test target is den/dend 0.11.0 with protocol 2.
+
+## Local and remote session rows
+
+Only a row with `"remote": true` is a remote-table row. A row with
+`"remote": false` or an absent `remote` field is local, even when `host` is
+present. `host` remains identity metadata, and `viewed_from` does not make a
+local row remote.
+
+Remote-table rows are excluded from attach candidates, workspace pickers,
+reconnect validation, and tool working-directory selection. Local rows,
+including local host-identity and viewed-from rows, remain eligible and use
+their bare session names.
 
 ## Build
 
@@ -96,6 +111,14 @@ gradle :app:assembleDebug
 ```
 
 The APK lands in `app/build/outputs/apk/debug/`.
+
+## Test
+
+The GitHub Actions `build` workflow runs fresh JVM, unit, property, lint, and
+assembly tasks, deliberate parser and route mutations, real-SSH tests against
+den/dend 0.11.0 and the 0.10.15 minimum, and every API 37 emulator and IME
+suite. The reusable lane scripts are in `scripts/ci-*.sh`; their evidence is
+scanned for credential material before upload.
 
 ## License
 

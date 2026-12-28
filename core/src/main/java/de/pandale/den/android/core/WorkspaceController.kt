@@ -584,7 +584,7 @@ class WorkspaceController(
     ) {
         while (true) {
             val snapshot = readSnapshot(transport)
-            if (snapshot.rows.any { it.name == name && it.host == null } && name in snapshot.zmxNames) {
+            if (snapshot.rows.any { it.name == name && !it.remote } && name in snapshot.zmxNames) {
                 return
             }
             delay(50)

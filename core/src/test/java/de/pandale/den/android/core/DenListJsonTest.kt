@@ -85,13 +85,32 @@ class DenListJsonTest {
     }
 
     @Test
-    fun remoteRowsAreNotAttachCandidates() {
-        val row = DenListJson.parse(
-            """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":1,"pid":1234,"display":"den","workspace":"abcd1234-den","host":"desktop"}]""",
-        ).single()
+    fun remoteDiscriminatorControlsLocalAndRemoteCandidates() {
+        val rows = DenListJson.parse(
+            """
+            [
+              {"name":"workspace-one:host-absent","kind":"tab","created":1,"pid":1234,"display":"one","workspace":"workspace-one"},
+              {"name":"workspace-one:host-present-absent","kind":"tab","created":1,"pid":1234,"display":"two","workspace":"workspace-one","host":"desktop"},
+              {"name":"workspace-one:host-present-false","kind":"tab","created":1,"pid":1234,"display":"three","workspace":"workspace-one","host":"desktop","remote":false},
+              {"name":"workspace-one:remote-table","kind":"tab","created":1,"pid":1234,"display":"four","workspace":"workspace-one","host":"desktop","remote":true},
+              {"name":"workspace-one:viewed","kind":"tab","created":1,"pid":1234,"display":"five","workspace":"workspace-one","viewed_from":"notebook"}
+            ]
+            """.trimIndent(),
+        )
 
-        assertEquals("desktop", row.host)
-        assertTrue(SessionCatalog.realTabs(listOf(row), setOf(row.name)).isEmpty())
+        assertEquals(listOf(false, false, false, true, false), rows.map { it.remote })
+        assertEquals("desktop", rows[1].host)
+        assertEquals(
+            listOf(
+                "workspace-one:host-absent",
+                "workspace-one:host-present-absent",
+                "workspace-one:host-present-false",
+                "workspace-one:viewed",
+            ),
+            SessionCatalog.realTabs(rows, rows.map { it.name }.toSet())
+                .map { it.identity.name }
+                .sorted(),
+        )
     }
 
     @Test
@@ -102,6 +121,9 @@ class DenListJsonTest {
             """[{"name":123,"kind":"tab","attached":true,"created":1,"display":"den"}]""",
             """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":"1","display":"den"}]""",
             """[{"name":"abcd1234-den:nvim","kind":"tab","attached":true,"created":1,"pid":"1234","display":"den"}]""",
+            """[{"name":"abcd1234-den:nvim","kind":"tab","created":1,"display":"den","remote":"true"}]""",
+            """[{"name":"abcd1234-den:nvim","kind":"tab","created":1,"display":"den","remote":1}]""",
+            """[{"name":"abcd1234-den:nvim","kind":"tab","created":1,"display":"den","remote":{}}]""",
             """{"name":"abcd1234-den:nvim"}""",
             "not json",
         )

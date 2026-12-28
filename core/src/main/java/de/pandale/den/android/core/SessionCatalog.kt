@@ -9,6 +9,7 @@ data class SessionRow(
     val pid: Long,
     val host: String? = null,
     val cwd: String? = null,
+    val remote: Boolean = false,
 )
 
 data class SessionIdentity(
@@ -65,7 +66,7 @@ object SessionCatalog {
         predicate: (SessionRow) -> Boolean,
     ): List<SessionRow> {
         val candidates = rows.filter {
-            it.host == null &&
+            !it.remote &&
                 it.name in zmxNames &&
                 it.created > 0 &&
                 it.pid > 0 &&

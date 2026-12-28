@@ -91,6 +91,21 @@ class SessionCatalogTest {
     }
 
     @Test
+    fun localHostIdentityDoesNotExcludeCandidates() {
+        val explicitFalse = tab.copy(host = "desktop", remote = false)
+        val absent = tab.copy(name = "workspace-one:alpha", host = "desktop")
+        val remote = tab.copy(name = "workspace-one:remote", host = "desktop", remote = true)
+        val rows = listOf(explicitFalse, absent, remote)
+
+        val result = SessionCatalog.realTabs(rows, rows.map { it.name }.toSet())
+
+        assertEquals(
+            setOf(explicitFalse.name, absent.name),
+            result.map { it.identity.name }.toSet(),
+        )
+    }
+
+    @Test
     fun workspaceNamesIncludeRootOnlyAndTabOnlyWorkspaces() {
         val root = tab.copy(name = "workspace-one", kind = "workspace", workspace = null)
         val tabOnly = tab.copy(
@@ -98,7 +113,7 @@ class SessionCatalogTest {
             workspace = "workspace-two",
         )
         val synthetic = root.copy(name = "workspace-empty", pid = 0)
-        val remote = root.copy(name = "workspace-remote", host = "example")
+        val remote = root.copy(name = "workspace-remote", host = "example", remote = true)
         val rows = listOf(tabOnly, synthetic, remote, root, tab)
         val names = rows.map { it.name }.toSet()
 

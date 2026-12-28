@@ -411,6 +411,10 @@ private const val ROUTE_PIPE_BYTES = 65536
 private const val MAX_ROUTE_STDERR_BYTES = 16 * 1024
 private const val ATTACH_EXIT_INFO_TIMEOUT_MS = 5_000L
 
+internal fun isCleanAttachExit(exit: SessionExit?): Boolean {
+    return exit is SessionExit.Status && exit.code == 0L
+}
+
 private class CbsshAttachLeg(
     override val identity: SessionIdentity,
     private val session: SshSession,
@@ -449,7 +453,7 @@ private class CbsshAttachLeg(
                 }
                 if (closed.get()) {
                     channel.close()
-                } else if (remoteExited()) {
+                } else if (remoteExitedCleanly()) {
                     channel.close()
                 } else {
                     channel.close(SshTransportException("attach channel closed unexpectedly"))
@@ -473,9 +477,9 @@ private class CbsshAttachLeg(
         ready.await()
     }
 
-    private suspend fun remoteExited(): Boolean {
+    private suspend fun remoteExitedCleanly(): Boolean {
         val exit = withTimeoutOrNull(ATTACH_EXIT_INFO_TIMEOUT_MS) { session.exitInfo.await() }
-        return exit != null
+        return isCleanAttachExit(exit)
     }
 
     private fun markOutput() {

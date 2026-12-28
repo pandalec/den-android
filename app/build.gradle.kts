@@ -15,8 +15,8 @@ android {
         applicationId = "de.pandale.den.android"
         minSdk = 31
         targetSdk = 37
-        versionCode = 27
-        versionName = "0.3.5"
+        versionCode = 28
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -101,6 +101,16 @@ afterEvaluate {
         outputs.upToDateWhen { false }
         testClassesDirs = debugUnitTest.get().testClassesDirs
         classpath = debugUnitTest.get().classpath
+        include("**/CbsshPasswordIntegrationTest.class")
+    }
+
+    tasks.register<Test>("sshMinimumIntegrationTest") {
+        group = "verification"
+        description = "Run the real SSH contract smoke lane against the minimum den version."
+        outputs.upToDateWhen { false }
+        testClassesDirs = debugUnitTest.get().testClassesDirs
+        classpath = debugUnitTest.get().classpath
+        include("**/DenMinimumVersionIntegrationTest.class")
         include("**/CbsshPasswordIntegrationTest.class")
     }
 }

@@ -24,6 +24,19 @@ private fun stringValue(value: JsonElement, key: String): String {
     return primitive.content
 }
 
+internal fun JsonObject.nullableBoolean(key: String): Boolean? {
+    val value = get(key) ?: return null
+    if (value == JsonNull) return null
+    val primitive = value as? JsonPrimitive
+        ?: throw SerializationException("$key is not a boolean")
+    if (primitive.isString) throw SerializationException("$key is not a boolean")
+    return when (primitive.content) {
+        "true" -> true
+        "false" -> false
+        else -> throw SerializationException("$key is not a boolean")
+    }
+}
+
 internal fun JsonObject.requiredLong(key: String): Long {
     val value = get(key) ?: throw SerializationException("missing $key")
     return longValue(value, key)

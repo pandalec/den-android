@@ -7,10 +7,14 @@ on:
 permissions:
   contents: read
 
+env:
+  DEN_NVIM_REVISION: 88ce580d9484b7ed8ac448d9b5da02c8f65057e254b5d0f889f868a34a548d3d
+  VIBE_VERSION: "3.2.9"
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
@@ -20,14 +24,339 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
         with:
           gradle-version: "9.9.3"
-      - run: >-
-          gradle --init-script ci/maven-central-mirror.init.gradle
-          :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
-          --stacktrace
+      - name: Fresh JVM, property, lint, and assembly lane
+        env:
+          EVIDENCE: ${{ runner.temp }}/jvm-evidence
+        run: scripts/ci-jvm-tests.sh "$EVIDENCE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: den-android-debug
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          retention-days: 7
+      - name: Scan JVM evidence
+        id: jvm-scan
+        if: always()
+        env:
+          EVIDENCE: ${{ runner.temp }}/jvm-evidence
+        run: |
+          mkdir -p "$EVIDENCE"
+          python3 scripts/ci-secret-scan.py "$EVIDENCE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.jvm-scan.outcome == 'success'
+        with:
+          name: den-android-jvm-evidence
+          path: ${{ runner.temp }}/jvm-evidence
+          retention-days: 7
+
+  mutation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          gradle-version: "9.9.3"
+      - name: Require parser and route mutations to fail
+        env:
+          EVIDENCE: ${{ runner.temp }}/mutation-evidence
+        run: scripts/ci-mutation-test.sh "$EVIDENCE"
+      - name: Scan mutation evidence
+        id: mutation-scan
+        if: always()
+        env:
+          EVIDENCE: ${{ runner.temp }}/mutation-evidence
+        run: |
+          mkdir -p "$EVIDENCE"
+          python3 scripts/ci-secret-scan.py "$EVIDENCE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.mutation-scan.outcome == 'success'
+        with:
+          name: den-android-mutation-evidence
+          path: ${{ runner.temp }}/mutation-evidence
+          retention-days: 7
+
+  version-matrix:
+    name: version-matrix (${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "0.11.0"
+            script: scripts/ci-real-ssh-tests.sh
+            evidence: current
+          - version: "0.10.15"
+            script: scripts/ci-minimum-ssh-tests.sh
+            evidence: minimum
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          gradle-version: "9.9.3"
+      - name: Install exact den and SSH server
+        env:
+          DEN_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          scripts/ci-install-den.sh "$DEN_VERSION" "$RUNNER_TEMP/den"
+      - name: Start private version fixture
+        env:
+          DEN_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          export CI_FIXTURE_ROOT="$RUNNER_TEMP/fixture"
+          export CI_FIXTURE_EXPECTED_HOSTNAME="$(hostname)"
+          export CI_FIXTURE_MARKER="$RUNNER_TEMP/assignment"
+          export CI_FIXTURE_OWNER=den-android-release
+          export CI_FIXTURE_ROLE=github-version-matrix
+          export CI_FIXTURE_REQUIRED_DEN="$DEN_VERSION"
+          export CI_FIXTURE_DEN_BIN="$RUNNER_TEMP/den"
+          export CI_FIXTURE_DEN_VERSION="$DEN_VERSION"
+          export CI_FIXTURE_ZMX_BIN="$RUNNER_TEMP/den/zmx"
+          export CI_FIXTURE_COMPOSITOR=none
+          printf 'owner=%s role=%s required-den=%s observed-den=%s phase=ready\n' \
+            "$CI_FIXTURE_OWNER" "$CI_FIXTURE_ROLE" "$DEN_VERSION" "$DEN_VERSION" \
+            > "$CI_FIXTURE_MARKER"
+          scripts/ci-ssh-fixture.sh start
+      - name: Run real-SSH version lane
+        env:
+          LANE_SCRIPT: ${{ matrix.script }}
+          EVIDENCE: ${{ runner.temp }}/version-evidence
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/fixture/fixture.env"
+          export HOME="$RUNNER_TEMP/build-home"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/build-config"
+          export XDG_STATE_HOME="$RUNNER_TEMP/build-state"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/build-cache"
+          export GRADLE_USER_HOME="$RUNNER_TEMP/gradle-home"
+          export MAX_WORKERS=1
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+          "$LANE_SCRIPT" "$EVIDENCE"
+      - name: Stop private version fixture
+        if: always()
+        env:
+          DEN_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$RUNNER_TEMP/fixture" ]; then
+            exit 0
+          fi
+          export CI_FIXTURE_ROOT="$RUNNER_TEMP/fixture"
+          export CI_FIXTURE_EXPECTED_HOSTNAME="$(hostname)"
+          export CI_FIXTURE_MARKER="$RUNNER_TEMP/assignment"
+          export CI_FIXTURE_OWNER=den-android-release
+          export CI_FIXTURE_ROLE=github-version-matrix
+          export CI_FIXTURE_REQUIRED_DEN="$DEN_VERSION"
+          scripts/ci-ssh-fixture.sh stop
+      - name: Scan version evidence
+        id: version-scan
+        if: always()
+        env:
+          EVIDENCE: ${{ runner.temp }}/version-evidence
+        run: |
+          mkdir -p "$EVIDENCE"
+          python3 scripts/ci-secret-scan.py "$EVIDENCE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.version-scan.outcome == 'success'
+        with:
+          name: den-android-version-${{ matrix.evidence }}-evidence
+          path: ${{ runner.temp }}/version-evidence
+          retention-days: 7
+
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          gradle-version: "9.9.3"
+      - name: Install emulator fixture packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            openssh-server weston neovim fzf wl-clipboard
+      - name: Install pinned private Vibe
+        run: scripts/ci-install-vibe.sh "$VIBE_VERSION" "$RUNNER_TEMP/vibe"
+      - name: Install exact current den
+        run: scripts/ci-install-den.sh 0.11.0 "$RUNNER_TEMP/den"
+      - name: Start private emulator SSH fixture
+        run: |
+          set -euo pipefail
+          export CI_FIXTURE_ROOT="$RUNNER_TEMP/fixture"
+          export CI_FIXTURE_EXPECTED_HOSTNAME="$(hostname)"
+          export CI_FIXTURE_MARKER="$RUNNER_TEMP/assignment"
+          export CI_FIXTURE_OWNER=den-android-release
+          export CI_FIXTURE_ROLE=github-emulator
+          export CI_FIXTURE_REQUIRED_DEN=0.11.0
+          export CI_FIXTURE_DEN_BIN="$RUNNER_TEMP/den"
+          export CI_FIXTURE_DEN_VERSION=0.11.0
+          export CI_FIXTURE_ZMX_BIN="$RUNNER_TEMP/den/zmx"
+          export CI_FIXTURE_COMPOSITOR=weston
+          export CI_FIXTURE_EMULATOR_TOOLS=1
+          export CI_FIXTURE_DEN_NVIM_REVISION="$DEN_NVIM_REVISION"
+          export CI_FIXTURE_VIBE_VERSION="$VIBE_VERSION"
+          export CI_FIXTURE_EXTRA_PATH="$RUNNER_TEMP/vibe/bin"
+          export CI_FIXTURE_EMULATOR_HOST=10.0.2.2
+          printf 'owner=%s role=%s required-den=%s observed-den=%s phase=ready\n' \
+            "$CI_FIXTURE_OWNER" "$CI_FIXTURE_ROLE" "$CI_FIXTURE_REQUIRED_DEN" \
+            "$CI_FIXTURE_DEN_VERSION" > "$CI_FIXTURE_MARKER"
+          scripts/ci-ssh-fixture.sh start
+      - name: Create and start disposable API 37 emulator
+        run: |
+          set -euo pipefail
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [ -z "$sdkmanager_bin" ]; then
+            sdkmanager_bin=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print | LC_ALL=C sort -V | tail -n 1)
+          fi
+          test -n "$sdkmanager_bin"
+          avdmanager_bin="$(dirname "$sdkmanager_bin")/avdmanager"
+          test -x "$avdmanager_bin"
+          "$sdkmanager_bin" --licenses < <(yes) > /dev/null
+          "$sdkmanager_bin" --install \
+            platform-tools \
+            'platforms;android-37.1' \
+            'build-tools;37.0.0' \
+            'system-images;android-37.0;google_apis;x86_64'
+          printf 'no\n' | "$avdmanager_bin" create avd --force \
+            --name den-ci-api37 \
+            --package 'system-images;android-37.0;google_apis;x86_64' \
+            --device pixel_6
+          cat > "$RUNNER_TEMP/adb" <<EOF
+          #!/bin/sh
+          export ANDROID_ADB_SERVER_PORT=5038
+          exec "$ANDROID_HOME/platform-tools/adb" "\$@"
+          EOF
+          chmod 700 "$RUNNER_TEMP/adb"
+          export ANDROID_ADB_SERVER_PORT=5038
+          "$RUNNER_TEMP/adb" start-server
+          emulator_bin=$(command -v emulator)
+          nohup "$emulator_bin" -avd den-ci-api37 -no-window -gpu none -accel on \
+            -no-audio -no-boot-anim -no-snapshot -wipe-data \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/emulator.pid"
+      - name: Build fresh emulator APKs
+        env:
+          EVIDENCE: ${{ runner.temp }}/emulator-evidence
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/build-home"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/build-config"
+          export XDG_STATE_HOME="$RUNNER_TEMP/build-state"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/build-cache"
+          export GRADLE_USER_HOME="$RUNNER_TEMP/gradle-home"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$EVIDENCE"
+          gradle --init-script ci/maven-central-mirror.init.gradle \
+            --no-daemon \
+            "-Dorg.gradle.jvmargs=-Xmx1536m -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            clean :app:assembleDebug :app:assembleDebugAndroidTest \
+            --max-workers 2 --rerun-tasks --stacktrace
+          sha256sum \
+            app/build/outputs/apk/debug/app-debug.apk \
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            > "$EVIDENCE/build-apk-sha256.txt"
+      - name: Verify emulator identity and boot
+        env:
+          EVIDENCE: ${{ runner.temp }}/emulator-evidence
+        run: |
+          set -euo pipefail
+          export ANDROID_ADB_SERVER_PORT=5038
+          boot=""
+          for attempt in $(seq 1 180); do
+            boot=$("$RUNNER_TEMP/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            if [ "$boot" = 1 ]; then
+              break
+            fi
+            pid=$(cat "$RUNNER_TEMP/emulator.pid")
+            if [ ! -d "/proc/$pid" ]; then
+              tail -80 "$RUNNER_TEMP/emulator.log" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          test "$boot" = 1
+          {
+            printf 'emulator_pid=%s\n' "$(cat "$RUNNER_TEMP/emulator.pid")"
+            ps -p "$(cat "$RUNNER_TEMP/emulator.pid")" -o args=
+            "$RUNNER_TEMP/adb" devices -l
+            printf 'sdk=%s\n' "$("$RUNNER_TEMP/adb" shell getprop ro.build.version.sdk | tr -d '\r')"
+            printf 'release=%s\n' "$("$RUNNER_TEMP/adb" shell getprop ro.build.version.release | tr -d '\r')"
+            printf 'abi=%s\n' "$("$RUNNER_TEMP/adb" shell getprop ro.product.cpu.abi | tr -d '\r')"
+            ss -ltn | grep -F '127.0.0.1:5038'
+          } > "$EVIDENCE/emulator-identity.txt"
+      - name: Run every emulator and IME suite
+        env:
+          EVIDENCE: ${{ runner.temp }}/emulator-evidence
+          DEN_ANDROID_ADB: ${{ runner.temp }}/adb
+          DEN_ANDROID_APP_APK: ${{ github.workspace }}/app/build/outputs/apk/debug/app-debug.apk
+          DEN_ANDROID_TEST_APK: ${{ github.workspace }}/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          DEN_ANDROID_E2E_CONFIG: ${{ runner.temp }}/fixture/den-e2e.properties
+          DEN_ANDROID_PASSWORD_CONFIG: ${{ runner.temp }}/fixture/den-password-e2e.properties
+          DEN_ANDROID_ASSIGNMENT_MARKER: ${{ runner.temp }}/assignment
+        run: |
+          set -euo pipefail
+          export DEN_ANDROID_EXPECTED_HOSTNAME="$(hostname)"
+          scripts/ci-emulator-tests.sh "$EVIDENCE"
+      - name: Stop disposable emulator
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/emulator.pid" ]; then
+            pid=$(cat "$RUNNER_TEMP/emulator.pid")
+            if [ -d "/proc/$pid" ]; then
+              args=$(tr '\0' ' ' < "/proc/$pid/cmdline")
+              grep -F -- '-avd den-ci-api37' <<< "$args" > /dev/null
+              kill -TERM "$pid"
+            fi
+          fi
+          if [ -x "$RUNNER_TEMP/adb" ]; then
+            "$RUNNER_TEMP/adb" kill-server || true
+          fi
+      - name: Stop private emulator SSH fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -d "$RUNNER_TEMP/fixture" ]; then
+            exit 0
+          fi
+          export CI_FIXTURE_ROOT="$RUNNER_TEMP/fixture"
+          export CI_FIXTURE_EXPECTED_HOSTNAME="$(hostname)"
+          export CI_FIXTURE_MARKER="$RUNNER_TEMP/assignment"
+          export CI_FIXTURE_OWNER=den-android-release
+          export CI_FIXTURE_ROLE=github-emulator
+          export CI_FIXTURE_REQUIRED_DEN=0.11.0
+          scripts/ci-ssh-fixture.sh stop
+      - name: Scan emulator evidence
+        id: emulator-scan
+        if: always()
+        env:
+          EVIDENCE: ${{ runner.temp }}/emulator-evidence
+        run: |
+          mkdir -p "$EVIDENCE"
+          python3 scripts/ci-secret-scan.py "$EVIDENCE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.emulator-scan.outcome == 'success'
+        with:
+          name: den-android-emulator-evidence
+          path: ${{ runner.temp }}/emulator-evidence
           retention-days: 7
