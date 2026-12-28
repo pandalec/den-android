@@ -337,8 +337,8 @@ class WorkspaceController(
             }
             throw error
         }
-        val attached = (previousState.legs + addedLegs).associateBy { it.identity }
-        legs = fresh.legs.map { identity -> checkNotNull(attached[identity]) }
+        val attached = (previousState.legs + addedLegs).associateBy { it.identity.name }
+        legs = fresh.legs.map { identity -> checkNotNull(attached[identity.name]) }
         attempted = fresh.legs
         currentPlan = fresh
         currentSelection = fresh.selected(session)
@@ -346,9 +346,9 @@ class WorkspaceController(
     }
 
     private fun verifyPreviousLegs(previous: WorkspaceAttach, fresh: WorkspaceAttach) {
-        val freshIdentities = fresh.legs.associateBy { it.name }
+        val freshNames = fresh.legs.mapTo(HashSet()) { it.name }
         for (identity in previous.legs) {
-            require(freshIdentities[identity.name] == identity) { "workspace identity changed" }
+            require(identity.name in freshNames) { "workspace identity changed" }
         }
     }
 
