@@ -1093,7 +1093,7 @@ private fun AttachedPage(
             val terminal = viewModel.terminalFor(state.selectedTab)
             if (terminal != null) {
                 val context = LocalContext.current
-                key(terminal) {
+                key(terminal, state.terminalRefreshGeneration) {
                     Terminal(
                         terminalEmulator = terminal,
                         modifier = Modifier
