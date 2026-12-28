@@ -96,6 +96,15 @@ enum class TerminalTheme(
         backgroundColor.toArgb(),
     )
 
+    val isLight: Boolean
+        get() {
+            val r = (backgroundColor.toArgb() shr 16) and 0xFF
+            val g = (backgroundColor.toArgb() shr 8) and 0xFF
+            val b = backgroundColor.toArgb() and 0xFF
+            val luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+            return luminance > 0.5
+        }
+
     fun applyTo(emulator: TerminalEmulator) {
         val scheme = colorScheme()
         emulator.applyColorScheme(scheme.ansiColors, scheme.foreground, scheme.background)
